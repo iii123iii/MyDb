@@ -64,3 +64,9 @@ When persistence is enabled through normal `db-node serve` startup, expect:
 - `DB_DATA_DIR/tables/<table>.pages`
 
 Back up the entire data directory together rather than copying individual files independently.
+
+## SQL Execution Shape
+
+Configuration does not select a SQL dialect. The server exposes the same generic SQL parser and executor in all modes.
+
+Use single-statement execution when one result set is expected. Use batch execution from the Rust or Python clients, or the shell, when a script contains multiple statements and multiple result sets are expected.

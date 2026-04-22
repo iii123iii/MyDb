@@ -1,12 +1,36 @@
 use db_common::{DbError, Result};
 use db_types::{ColumnSchema, ColumnType, Value};
 use sqlparser::ast::{
-    BinaryOperator as SqlBinaryOperator, ColumnOption, DataType, Expr as SqlExpr, FunctionArg,
+    BinaryOperator as SqlBinaryOperator, ColumnOption, DataType, Expr as AstExpr, FunctionArg,
     FunctionArgExpr, FunctionArguments, JoinConstraint, JoinOperator, OrderByKind, SelectItem,
-    SetExpr, Statement as SqlStatement, TableFactor, Value as SqlValue, ValueWithSpan,
+    SetExpr, Statement as AstStatement, TableFactor, Value as SqlValue, ValueWithSpan,
 };
 use sqlparser::dialect::GenericDialect;
 use sqlparser::parser::Parser;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SqlScript {
+    pub statements: Vec<SqlStatementNode>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SqlStatementNode {
+    pub original_sql: String,
+    pub statement: Statement,
+}
+
+pub type SqlStatement = Statement;
+pub type SqlExpr = FilterExpr;
+pub type SqlDataType = ColumnType;
+pub type SqlObjectName = String;
+pub type BoundStatement = Statement;
+pub type LogicalPlan = Statement;
+pub type PhysicalPlan = Statement;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExecutionBatch {
+    pub statements: Vec<Statement>,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Statement {
@@ -18,6 +42,11 @@ pub enum Statement {
         table: String,
         columns: Option<Vec<String>>,
         values: Vec<Value>,
+    },
+    InsertRows {
+        table: String,
+        columns: Option<Vec<String>>,
+        rows: Vec<Vec<Value>>,
     },
     Select {
         source: Box<SelectSource>,
@@ -120,6 +149,7 @@ impl Statement {
             self,
             Self::CreateTable { .. }
                 | Self::Insert { .. }
+                | Self::InsertRows { .. }
                 | Self::Update { .. }
                 | Self::Delete { .. }
         )
@@ -127,24 +157,47 @@ impl Statement {
 }
 
 pub fn parse_sql(sql: &str) -> Result<Statement> {
+    let mut script = parse_sql_script(sql)?;
+    if script.statements.len() != 1 {
+        return Err(DbError::query("only a single SQL statement is supported per request"));
+    }
+    Ok(script.statements.remove(0).statement)
+}
+
+pub fn parse_sql_script(sql: &str) -> Result<SqlScript> {
     let dialect = GenericDialect {};
     let statements = Parser::parse_sql(&dialect, sql)
         .map_err(|error| DbError::query(format!("SQL parse error: {error}")))?;
-    let mut statements = statements.into_iter();
-    let statement = statements.next().ok_or_else(|| DbError::query("expected a SQL statement"))?;
-    if statements.next().is_some() {
-        return Err(DbError::query("only a single SQL statement is supported per request"));
+    if statements.is_empty() {
+        return Err(DbError::query("expected a SQL statement"));
     }
-    parse_statement(statement)
+    let statements = statements
+        .into_iter()
+        .map(|statement| {
+            let original_sql = statement.to_string();
+            parse_statement(statement).map(|statement| SqlStatementNode { original_sql, statement })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(SqlScript { statements })
 }
 
-fn parse_statement(statement: SqlStatement) -> Result<Statement> {
+pub fn parse_execution_batch(sql: &str) -> Result<ExecutionBatch> {
+    Ok(ExecutionBatch {
+        statements: parse_sql_script(sql)?
+            .statements
+            .into_iter()
+            .map(|statement| statement.statement)
+            .collect(),
+    })
+}
+
+fn parse_statement(statement: AstStatement) -> Result<Statement> {
     match statement {
-        SqlStatement::CreateTable(create) => parse_create_table(create),
-        SqlStatement::Insert(insert) => parse_insert(insert),
-        SqlStatement::Query(query) => parse_select(*query),
-        SqlStatement::Update(update) => parse_update(update),
-        SqlStatement::Delete(delete) => parse_delete(delete),
+        AstStatement::CreateTable(create) => parse_create_table(create),
+        AstStatement::Insert(insert) => parse_insert(insert),
+        AstStatement::Query(query) => parse_select(*query),
+        AstStatement::Update(update) => parse_update(update),
+        AstStatement::Delete(delete) => parse_delete(delete),
         _ => Err(DbError::query("unsupported SQL statement for current engine slice")),
     }
 }
@@ -167,23 +220,34 @@ fn parse_insert(insert: sqlparser::ast::Insert) -> Result<Statement> {
     }
 
     let source = insert.source.ok_or_else(|| DbError::query("INSERT requires VALUES clause"))?;
-    let values = match *source.body {
+    let rows = match *source.body {
         SetExpr::Values(values) => {
-            if values.rows.len() != 1 {
-                return Err(DbError::query("INSERT supports exactly one VALUES row"));
+            if values.rows.is_empty() {
+                return Err(DbError::query("INSERT requires at least one VALUES row"));
             }
-            values.rows.into_iter().next().unwrap_or_default()
+            values.rows
         }
         _ => return Err(DbError::query("INSERT requires a VALUES clause")),
     };
 
-    let values = values.into_iter().map(parse_expr_as_value).collect::<Result<Vec<_>>>()?;
+    let rows = rows
+        .into_iter()
+        .map(|row| row.into_iter().map(parse_expr_as_value).collect::<Result<Vec<_>>>())
+        .collect::<Result<Vec<_>>>()?;
     let columns = if insert.columns.is_empty() {
         None
     } else {
         Some(insert.columns.into_iter().map(|column| column.value).collect())
     };
-    Ok(Statement::Insert { table: insert.table.to_string(), columns, values })
+    if rows.len() == 1 {
+        Ok(Statement::Insert {
+            table: insert.table.to_string(),
+            columns,
+            values: rows.into_iter().next().unwrap_or_default(),
+        })
+    } else {
+        Ok(Statement::InsertRows { table: insert.table.to_string(), columns, rows })
+    }
 }
 
 fn parse_select(query: sqlparser::ast::Query) -> Result<Statement> {
@@ -239,16 +303,16 @@ fn parse_select_source(
     })
 }
 
-fn parse_join_condition(expr: SqlExpr) -> Result<JoinCondition> {
+fn parse_join_condition(expr: AstExpr) -> Result<JoinCondition> {
     match expr {
-        SqlExpr::BinaryOp { left, op: SqlBinaryOperator::Eq, right } => {
+        AstExpr::BinaryOp { left, op: SqlBinaryOperator::Eq, right } => {
             let left = parse_column_reference(&left)
                 .ok_or_else(|| DbError::query("JOIN ON requires a column equality condition"))?;
             let right = parse_column_reference(&right)
                 .ok_or_else(|| DbError::query("JOIN ON requires a column equality condition"))?;
             Ok(JoinCondition { left, right })
         }
-        SqlExpr::Nested(expr) => parse_join_condition(*expr),
+        AstExpr::Nested(expr) => parse_join_condition(*expr),
         _ => Err(DbError::query("JOIN ON requires a column equality condition")),
     }
 }
@@ -358,11 +422,11 @@ fn parse_projection(items: &[SelectItem]) -> Result<Projection> {
     Ok(Projection::Expressions(expressions))
 }
 
-fn parse_select_expr(expr: SqlExpr, alias: Option<String>) -> Result<SelectExpr> {
+fn parse_select_expr(expr: AstExpr, alias: Option<String>) -> Result<SelectExpr> {
     if let Some(column) = parse_column_reference(&expr) {
         return Ok(SelectExpr::Column { column, alias });
     }
-    if let SqlExpr::Function(function) = expr {
+    if let AstExpr::Function(function) = expr {
         return Ok(SelectExpr::Aggregate(parse_aggregate_expr(function, alias)?));
     }
     Err(DbError::query("unsupported SELECT projection expression"))
@@ -479,7 +543,7 @@ fn parse_limit(
     }
 }
 
-fn parse_non_negative_usize(expr: SqlExpr) -> Result<usize> {
+fn parse_non_negative_usize(expr: AstExpr) -> Result<usize> {
     match parse_expr_as_value(expr)? {
         Value::Integer(value) if value >= 0 => Ok(value as usize),
         Value::BigInt(value) if value >= 0 => Ok(value as usize),
@@ -499,19 +563,28 @@ fn parse_column(column: sqlparser::ast::ColumnDef) -> Result<ColumnSchema> {
 
 fn parse_column_type(data_type: &DataType) -> Result<ColumnType> {
     match data_type {
+        DataType::SmallInt(_) => Ok(ColumnType::SmallInt),
         DataType::Int(_) | DataType::Integer(_) => Ok(ColumnType::Integer),
         DataType::BigInt(_) => Ok(ColumnType::BigInt),
+        DataType::Float(_) | DataType::Real => Ok(ColumnType::Real),
+        DataType::Double(_) | DataType::DoublePrecision => Ok(ColumnType::Double),
+        DataType::Decimal(_) | DataType::Numeric(_) => Ok(ColumnType::Numeric),
         DataType::Bool | DataType::Boolean => Ok(ColumnType::Boolean),
         DataType::Text | DataType::String(_) | DataType::Varchar(_) | DataType::Char(_) => {
             Ok(ColumnType::Text)
         }
+        DataType::Date => Ok(ColumnType::Date),
+        DataType::Timestamp(_, _) => Ok(ColumnType::Timestamp),
+        DataType::Bytea => Ok(ColumnType::Binary),
+        DataType::JSON | DataType::JSONB => Ok(ColumnType::Json),
+        DataType::Uuid => Ok(ColumnType::Uuid),
         _ => Err(DbError::query(format!("unsupported column type '{data_type}'"))),
     }
 }
 
-fn parse_filter_expr(expr: SqlExpr) -> Result<FilterExpr> {
+fn parse_filter_expr(expr: AstExpr) -> Result<FilterExpr> {
     match expr {
-        SqlExpr::BinaryOp { left, op, right } => match op {
+        AstExpr::BinaryOp { left, op, right } => match op {
             SqlBinaryOperator::And => Ok(FilterExpr::And(
                 Box::new(parse_filter_expr(*left)?),
                 Box::new(parse_filter_expr(*right)?),
@@ -522,12 +595,12 @@ fn parse_filter_expr(expr: SqlExpr) -> Result<FilterExpr> {
             )),
             _ => parse_comparison(*left, op, *right),
         },
-        SqlExpr::Nested(expr) => parse_filter_expr(*expr),
+        AstExpr::Nested(expr) => parse_filter_expr(*expr),
         _ => Err(DbError::query("unsupported WHERE expression")),
     }
 }
 
-fn parse_comparison(left: SqlExpr, op: SqlBinaryOperator, right: SqlExpr) -> Result<FilterExpr> {
+fn parse_comparison(left: AstExpr, op: SqlBinaryOperator, right: AstExpr) -> Result<FilterExpr> {
     let op = match op {
         SqlBinaryOperator::Eq => ComparisonOp::Eq,
         SqlBinaryOperator::NotEq => ComparisonOp::NotEq,
@@ -552,14 +625,14 @@ fn parse_comparison(left: SqlExpr, op: SqlBinaryOperator, right: SqlExpr) -> Res
     Err(DbError::query("WHERE comparisons must compare a column to a literal"))
 }
 
-fn parse_column_reference(expr: &SqlExpr) -> Option<ColumnRef> {
+fn parse_column_reference(expr: &AstExpr) -> Option<ColumnRef> {
     match expr {
-        SqlExpr::Identifier(ident) => Some(ColumnRef { table: None, column: ident.value.clone() }),
-        SqlExpr::CompoundIdentifier(parts) => parts.split_last().map(|(column, rest)| ColumnRef {
+        AstExpr::Identifier(ident) => Some(ColumnRef { table: None, column: ident.value.clone() }),
+        AstExpr::CompoundIdentifier(parts) => parts.split_last().map(|(column, rest)| ColumnRef {
             table: rest.last().map(|part| part.value.clone()),
             column: column.value.clone(),
         }),
-        SqlExpr::Nested(expr) => parse_column_reference(expr),
+        AstExpr::Nested(expr) => parse_column_reference(expr),
         _ => None,
     }
 }
@@ -575,16 +648,16 @@ fn reverse_comparison(op: ComparisonOp) -> ComparisonOp {
     }
 }
 
-fn parse_expr_as_value(expr: SqlExpr) -> Result<Value> {
+fn parse_expr_as_value(expr: AstExpr) -> Result<Value> {
     match expr {
-        SqlExpr::Value(value) => parse_value(value),
-        SqlExpr::UnaryOp { op, expr } if op.to_string() == "-" => match parse_expr_as_value(*expr)?
+        AstExpr::Value(value) => parse_value(value),
+        AstExpr::UnaryOp { op, expr } if op.to_string() == "-" => match parse_expr_as_value(*expr)?
         {
             Value::Integer(value) => Ok(Value::Integer(-value)),
             Value::BigInt(value) => Ok(Value::BigInt(-value)),
             _ => Err(DbError::query("unsupported negative literal")),
         },
-        SqlExpr::Nested(expr) => parse_expr_as_value(*expr),
+        AstExpr::Nested(expr) => parse_expr_as_value(*expr),
         _ => Err(DbError::query("expected a literal value")),
     }
 }
@@ -735,5 +808,18 @@ mod tests {
             }
             other => panic!("unexpected statement: {other:?}"),
         }
+    }
+
+    #[test]
+    fn parses_script_and_multi_row_insert() {
+        let script = parse_sql_script(
+            "CREATE TABLE users (id INT NOT NULL); INSERT INTO users VALUES (1), (2);",
+        )
+        .expect("parse script");
+        assert_eq!(script.statements.len(), 2);
+        assert!(matches!(
+            script.statements[1].statement,
+            Statement::InsertRows { ref rows, .. } if rows.len() == 2
+        ));
     }
 }

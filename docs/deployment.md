@@ -150,7 +150,7 @@ cargo run -p db-node -- shell --addr 127.0.0.1:4400
 
 - `Ctrl+C` triggers graceful shutdown in the server process.
 - The startup log prints server name, bind address, and TLS status.
-- The shell can run interactively or with `--execute` for one-shot commands.
+- The shell can run interactively or with `--execute` for one-shot commands and multi-statement scripts.
 - Back up the full `DB_DATA_DIR`.
 
 ## Not Yet Suitable For

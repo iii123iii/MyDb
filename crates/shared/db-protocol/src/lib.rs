@@ -9,8 +9,8 @@ pub use frame::FrameHeader;
 pub use message::ProtocolMessage;
 pub use message_type::MessageType;
 pub use messages::{
-    AuthRequest, AuthResponse, AuthResult, ClientHello, ErrorResponse, ExecuteSql,
+    AuthRequest, AuthResponse, AuthResult, ClientHello, ErrorResponse, ExecuteSql, ExecuteSqlBatch,
     InternalCatalogRequest, InternalCatalogSnapshot, InternalExecuteSql, InternalPrepareResult,
-    InternalPrepareSql, InternalReplicateAck, InternalReplicateLog, Ping, Pong, ResultChunk,
-    ResultComplete, ResultMeta, ServerHello,
+    InternalPrepareSql, InternalReplicateAck, InternalReplicateLog, Ping, Pong,
+    ResultBatchComplete, ResultChunk, ResultComplete, ResultMeta, ServerHello,
 };

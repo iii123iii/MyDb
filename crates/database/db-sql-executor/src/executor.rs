@@ -87,6 +87,26 @@ impl SqlExecutor {
                 }
                 Ok(ResultSet::empty(1))
             }
+            Statement::InsertRows { table, columns, rows } => {
+                let definition = self.catalog.get_table(&table)?;
+                let mut affected_rows = 0;
+                for values in rows {
+                    let values = normalize_insert_values(&definition, columns.as_deref(), values)?;
+                    let primary_value = values.first().cloned();
+                    let row_id = self.rowstore.insert_txn(&definition, values, txn)?;
+                    if let Some(primary_value) = primary_value {
+                        let indexes = self
+                            .indexes
+                            .read()
+                            .map_err(|_| DbError::invalid_state("index registry lock poisoned"))?;
+                        if let Some(index) = indexes.get(&table) {
+                            index.insert(&primary_value, row_id)?;
+                        }
+                    }
+                    affected_rows += 1;
+                }
+                Ok(ResultSet::empty(affected_rows))
+            }
             Statement::Select { source, projection, filter, order_by, limit, offset } => self
                 .execute_select(
                     SelectPlan { source: *source, projection, filter, order_by, limit, offset },

@@ -26,8 +26,9 @@ For each client connection:
 2. The server replies with `ServerHello` and a generated session id.
 3. The client sends `AuthRequest`.
 4. The server validates credentials using `db-auth`.
-5. The client can send `Ping` or `ExecuteSql` frames.
+5. The client can send `Ping`, `ExecuteSql`, or `ExecuteSqlBatch` frames.
 6. SQL execution returns `ResultMeta`, `ResultChunk`, and `ResultComplete` frames.
+7. Batch SQL execution repeats the result frames for each statement and finishes with `ResultBatchComplete`.
 
 The Rust client in `db-client-core` implements the same handshake and frame sequence.
 
@@ -50,15 +51,15 @@ Recovery behavior:
 
 ## Query Path
 
-`ExecuteSql` handling flows through these crates:
+SQL handling flows through these stages:
 
-1. `db-sql-parser` parses a single SQL statement into an internal AST.
-2. `db-sql-executor` starts a transaction and dispatches the statement.
-3. `db-catalog` resolves table metadata.
-4. `db-rowstore` reads or writes versioned rows.
-5. `db-index` accelerates equality lookups on the first column when an index exists.
-6. `db-txn` and `db-mvcc` provide transaction ids and row visibility rules.
-7. `db-coordinator` persists mutating statements through `db-wal`.
+1. `db-sql-parser` parses SQL text into engine-owned script and statement structures.
+2. `db-coordinator` validates request shape, executes each statement in order, routes cluster-safe statements, and persists mutating SQL through `db-wal`.
+3. `db-sql-executor` starts a transaction and dispatches executable statements.
+4. `db-catalog` resolves table metadata.
+5. `db-rowstore` reads or writes versioned rows.
+6. `db-index` accelerates equality lookups on the first column when an index exists.
+7. `db-txn` and `db-mvcc` provide transaction ids and row visibility rules.
 
 ## Crate Status
 

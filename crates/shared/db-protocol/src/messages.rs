@@ -50,6 +50,11 @@ pub struct ExecuteSql {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecuteSqlBatch {
+    pub sql: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InternalExecuteSql {
     pub sql: String,
     pub distributed_txn_id: Option<[u8; 16]>,
@@ -100,6 +105,11 @@ pub struct ResultChunk {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResultComplete {
     pub affected_rows: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultBatchComplete {
+    pub result_count: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

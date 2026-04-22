@@ -11,6 +11,7 @@ from .protocol import (
     decode_auth_result,
     decode_error,
     decode_result_chunk,
+    decode_result_batch_complete,
     decode_result_complete,
     decode_result_meta,
     decode_server_hello,
@@ -131,6 +132,49 @@ class Client:
             raise ValueError(decode_error(complete_body))
         affected_rows = decode_result_complete(complete_body)
         return ResultSet(columns=columns, rows=rows, affected_rows=affected_rows)
+
+    def execute_sql_batch(self, sql: str) -> list[ResultSet]:
+        request_id = next_identifier()
+        write_frame(
+            self._stream,
+            FrameHeader(MessageType.EXECUTE_SQL_BATCH, 0, request_id, self._session_id),
+            encode_execute_sql(sql),
+        )
+
+        results: list[ResultSet] = []
+        while True:
+            header, body = read_frame(self._stream)
+            if header.request_id != request_id:
+                raise ValueError("unexpected batch response request id")
+            if header.message_type == MessageType.ERROR:
+                raise ValueError(decode_error(body))
+            if header.message_type == MessageType.RESULT_BATCH_COMPLETE:
+                result_count = decode_result_batch_complete(body)
+                if result_count != len(results):
+                    raise ValueError("batch result count mismatch")
+                return results
+            if header.message_type != MessageType.RESULT_META:
+                raise ValueError("expected batch result metadata")
+            columns = decode_result_meta(body)
+
+            chunk_header, chunk_body = read_frame(self._stream)
+            if chunk_header.request_id != request_id:
+                raise ValueError("unexpected batch result chunk request id")
+            if chunk_header.message_type == MessageType.ERROR:
+                raise ValueError(decode_error(chunk_body))
+            if chunk_header.message_type != MessageType.RESULT_CHUNK:
+                raise ValueError("expected batch result chunk")
+            rows = decode_result_chunk(chunk_body)
+
+            complete_header, complete_body = read_frame(self._stream)
+            if complete_header.request_id != request_id:
+                raise ValueError("unexpected batch result complete request id")
+            if complete_header.message_type == MessageType.ERROR:
+                raise ValueError(decode_error(complete_body))
+            if complete_header.message_type != MessageType.RESULT_COMPLETE:
+                raise ValueError("expected batch result complete")
+            affected_rows = decode_result_complete(complete_body)
+            results.append(ResultSet(columns=columns, rows=rows, affected_rows=affected_rows))
 
 
 def _split_addr(addr: str) -> tuple[str, int]:

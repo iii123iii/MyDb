@@ -28,6 +28,8 @@ class MessageType(IntEnum):
     RESULT_CHUNK = 10
     RESULT_COMPLETE = 11
     ERROR = 12
+    EXECUTE_SQL_BATCH = 20
+    RESULT_BATCH_COMPLETE = 21
 
 
 @dataclass(slots=True)
@@ -172,6 +174,23 @@ def decode_result_chunk(body: bytes) -> list[Row]:
             elif tag == 4:
                 text, offset = decode_string(buffer, offset)
                 values.append(text)
+            elif tag == 5:
+                values.append(struct.unpack(">h", buffer[offset : offset + 2])[0])
+                offset += 2
+            elif tag == 6:
+                values.append(struct.unpack(">f", buffer[offset : offset + 4])[0])
+                offset += 4
+            elif tag == 7:
+                values.append(struct.unpack(">d", buffer[offset : offset + 8])[0])
+                offset += 8
+            elif tag in (8, 9, 10, 12, 13):
+                text, offset = decode_string(buffer, offset)
+                values.append(text)
+            elif tag == 11:
+                length = struct.unpack(">I", buffer[offset : offset + 4])[0]
+                offset += 4
+                values.append(bytes(buffer[offset : offset + length]))
+                offset += length
             else:
                 raise ValueError("unknown value tag")
         rows.append(Row(values))
@@ -180,6 +199,10 @@ def decode_result_chunk(body: bytes) -> list[Row]:
 
 def decode_result_complete(body: bytes) -> int:
     return struct.unpack(">Q", body)[0]
+
+
+def decode_result_batch_complete(body: bytes) -> int:
+    return struct.unpack(">I", body)[0]
 
 
 def read_exact(stream: BinaryIO, length: int) -> bytes:

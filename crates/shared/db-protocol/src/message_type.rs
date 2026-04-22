@@ -20,6 +20,8 @@ pub enum MessageType {
     InternalCatalogSnapshot = 17,
     InternalReplicateLog = 18,
     InternalReplicateAck = 19,
+    ExecuteSqlBatch = 20,
+    ResultBatchComplete = 21,
 }
 
 impl MessageType {
@@ -44,6 +46,8 @@ impl MessageType {
             17 => Self::InternalCatalogSnapshot,
             18 => Self::InternalReplicateLog,
             19 => Self::InternalReplicateAck,
+            20 => Self::ExecuteSqlBatch,
+            21 => Self::ResultBatchComplete,
             _ => return None,
         })
     }

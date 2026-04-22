@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use db_common::{DbError, Result, next_identifier};
 use db_protocol::{
-    AuthRequest, ClientHello, ExecuteSql, FrameHeader, InternalCatalogRequest,
+    AuthRequest, ClientHello, ExecuteSql, ExecuteSqlBatch, FrameHeader, InternalCatalogRequest,
     InternalCatalogSnapshot, InternalExecuteSql, InternalPrepareResult, InternalPrepareSql,
     InternalReplicateAck, InternalReplicateLog, MessageType, PROTOCOL_VERSION_MAJOR,
     PROTOCOL_VERSION_MINOR, Ping, ProtocolMessage,
@@ -146,6 +146,58 @@ impl ClientCore {
         let header = self.header(MessageType::ExecuteSql);
         let message = ProtocolMessage::ExecuteSql(ExecuteSql { sql: sql.into() });
         self.execute_request(header, message).await
+    }
+
+    pub async fn execute_sql_batch(&mut self, sql: impl Into<String>) -> Result<Vec<ResultSet>> {
+        let header = self.header(MessageType::ExecuteSqlBatch);
+        let message = ProtocolMessage::ExecuteSqlBatch(ExecuteSqlBatch { sql: sql.into() });
+        write_frame(&mut self.stream, &header, &message).await?;
+
+        let mut results = Vec::new();
+        loop {
+            let (response_header, response) = read_frame(&mut self.stream).await?;
+            if response_header.request_id != header.request_id
+                || response_header.session_id != self.session_id
+            {
+                return Err(DbError::protocol("unexpected batch response frame"));
+            }
+            match response {
+                ProtocolMessage::ResultBatchComplete(complete) => {
+                    if complete.result_count as usize != results.len() {
+                        return Err(DbError::protocol("batch result count mismatch"));
+                    }
+                    return Ok(results);
+                }
+                ProtocolMessage::ResultMeta(meta) => {
+                    let (chunk_header, chunk_message) = read_frame(&mut self.stream).await?;
+                    if chunk_header.request_id != header.request_id
+                        || chunk_header.session_id != self.session_id
+                    {
+                        return Err(DbError::protocol("unexpected batch result chunk frame"));
+                    }
+                    let chunk = match chunk_message {
+                        ProtocolMessage::ResultChunk(chunk) => chunk,
+                        ProtocolMessage::Error(error) => return Err(DbError::query(error.message)),
+                        _ => return Err(DbError::protocol("expected batch result chunk frame")),
+                    };
+
+                    let (complete_header, complete_message) = read_frame(&mut self.stream).await?;
+                    if complete_header.request_id != header.request_id
+                        || complete_header.session_id != self.session_id
+                    {
+                        return Err(DbError::protocol("unexpected batch result complete frame"));
+                    }
+                    let complete = match complete_message {
+                        ProtocolMessage::ResultComplete(complete) => complete,
+                        ProtocolMessage::Error(error) => return Err(DbError::query(error.message)),
+                        _ => return Err(DbError::protocol("expected batch result complete frame")),
+                    };
+                    results.push(ProtocolMessage::into_result_set(meta, chunk, complete));
+                }
+                ProtocolMessage::Error(error) => return Err(DbError::query(error.message)),
+                _ => return Err(DbError::protocol("expected batch result metadata frame")),
+            }
+        }
     }
 
     pub async fn execute_internal_sql(&mut self, sql: impl Into<String>) -> Result<ResultSet> {

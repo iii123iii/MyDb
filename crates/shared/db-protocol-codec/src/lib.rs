@@ -1,10 +1,10 @@
 use db_common::{DbError, Result, SessionId, simple_checksum};
 use db_protocol::{
-    AuthRequest, AuthResponse, AuthResult, ClientHello, ErrorResponse, ExecuteSql, FrameHeader,
-    InternalCatalogRequest, InternalCatalogSnapshot, InternalExecuteSql, InternalPrepareResult,
-    InternalPrepareSql, InternalReplicateAck, InternalReplicateLog, MessageType, PROTOCOL_MAGIC,
-    PROTOCOL_VERSION_MAJOR, PROTOCOL_VERSION_MINOR, Ping, Pong, ProtocolMessage, ResultChunk,
-    ResultComplete, ResultMeta, ServerHello,
+    AuthRequest, AuthResponse, AuthResult, ClientHello, ErrorResponse, ExecuteSql, ExecuteSqlBatch,
+    FrameHeader, InternalCatalogRequest, InternalCatalogSnapshot, InternalExecuteSql,
+    InternalPrepareResult, InternalPrepareSql, InternalReplicateAck, InternalReplicateLog,
+    MessageType, PROTOCOL_MAGIC, PROTOCOL_VERSION_MAJOR, PROTOCOL_VERSION_MINOR, Ping, Pong,
+    ProtocolMessage, ResultBatchComplete, ResultChunk, ResultComplete, ResultMeta, ServerHello,
 };
 use db_types::{ColumnSchema, ColumnType, Row, Value};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -116,6 +116,7 @@ pub fn encode_message(message: &ProtocolMessage) -> Result<Vec<u8>> {
         ProtocolMessage::Ping(value) => write_string(&mut out, &value.payload)?,
         ProtocolMessage::Pong(value) => write_string(&mut out, &value.payload)?,
         ProtocolMessage::ExecuteSql(value) => write_string(&mut out, &value.sql)?,
+        ProtocolMessage::ExecuteSqlBatch(value) => write_string(&mut out, &value.sql)?,
         ProtocolMessage::InternalExecuteSql(value) => {
             write_string(&mut out, &value.sql)?;
             match value.distributed_txn_id {
@@ -159,6 +160,7 @@ pub fn encode_message(message: &ProtocolMessage) -> Result<Vec<u8>> {
             }
         }
         ProtocolMessage::ResultComplete(value) => write_u64(&mut out, value.affected_rows),
+        ProtocolMessage::ResultBatchComplete(value) => write_u32(&mut out, value.result_count),
         ProtocolMessage::Error(value) => {
             write_u32(&mut out, value.code);
             write_bool(&mut out, value.retryable);
@@ -198,6 +200,9 @@ pub fn decode_message(message_type: MessageType, body: &[u8]) -> Result<Protocol
         MessageType::Pong => ProtocolMessage::Pong(Pong { payload: cursor.read_string()? }),
         MessageType::ExecuteSql => {
             ProtocolMessage::ExecuteSql(ExecuteSql { sql: cursor.read_string()? })
+        }
+        MessageType::ExecuteSqlBatch => {
+            ProtocolMessage::ExecuteSqlBatch(ExecuteSqlBatch { sql: cursor.read_string()? })
         }
         MessageType::InternalExecuteSql => {
             let sql = cursor.read_string()?;
@@ -263,6 +268,11 @@ pub fn decode_message(message_type: MessageType, body: &[u8]) -> Result<Protocol
         MessageType::ResultComplete => {
             ProtocolMessage::ResultComplete(ResultComplete { affected_rows: cursor.read_u64()? })
         }
+        MessageType::ResultBatchComplete => {
+            ProtocolMessage::ResultBatchComplete(ResultBatchComplete {
+                result_count: cursor.read_u32()?,
+            })
+        }
         MessageType::Error => ProtocolMessage::Error(ErrorResponse {
             code: cursor.read_u32()?,
             retryable: cursor.read_bool()?,
@@ -310,6 +320,10 @@ fn write_row(out: &mut Vec<u8>, row: &Row) -> Result<()> {
     for value in &row.values {
         match value {
             Value::Null => out.push(0),
+            Value::SmallInt(inner) => {
+                out.push(5);
+                out.extend_from_slice(&inner.to_be_bytes());
+            }
             Value::Integer(inner) => {
                 out.push(1);
                 out.extend_from_slice(&inner.to_be_bytes());
@@ -324,6 +338,39 @@ fn write_row(out: &mut Vec<u8>, row: &Row) -> Result<()> {
             }
             Value::Text(inner) => {
                 out.push(4);
+                write_string(out, inner)?;
+            }
+            Value::Real(inner) => {
+                out.push(6);
+                out.extend_from_slice(&inner.to_bits().to_be_bytes());
+            }
+            Value::Double(inner) => {
+                out.push(7);
+                out.extend_from_slice(&inner.to_bits().to_be_bytes());
+            }
+            Value::Numeric(inner) => {
+                out.push(8);
+                write_string(out, inner)?;
+            }
+            Value::Date(inner) => {
+                out.push(9);
+                write_string(out, inner)?;
+            }
+            Value::Timestamp(inner) => {
+                out.push(10);
+                write_string(out, inner)?;
+            }
+            Value::Binary(inner) => {
+                out.push(11);
+                write_u32(out, inner.len() as u32);
+                out.extend_from_slice(inner);
+            }
+            Value::Json(inner) => {
+                out.push(12);
+                write_string(out, inner)?;
+            }
+            Value::Uuid(inner) => {
+                out.push(13);
                 write_string(out, inner)?;
             }
         }
@@ -420,6 +467,32 @@ impl<'a> Cursor<'a> {
                 }
                 3 => Value::Boolean(self.read_bool()?),
                 4 => Value::Text(self.read_string()?),
+                5 => {
+                    let bytes = self.read_exact(2)?;
+                    Value::SmallInt(i16::from_be_bytes([bytes[0], bytes[1]]))
+                }
+                6 => {
+                    let bytes = self.read_exact(4)?;
+                    Value::Real(f32::from_bits(u32::from_be_bytes([
+                        bytes[0], bytes[1], bytes[2], bytes[3],
+                    ])))
+                }
+                7 => {
+                    let bytes = self.read_exact(8)?;
+                    Value::Double(f64::from_bits(u64::from_be_bytes([
+                        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6],
+                        bytes[7],
+                    ])))
+                }
+                8 => Value::Numeric(self.read_string()?),
+                9 => Value::Date(self.read_string()?),
+                10 => Value::Timestamp(self.read_string()?),
+                11 => {
+                    let len = self.read_u32()? as usize;
+                    Value::Binary(self.read_exact(len)?.to_vec())
+                }
+                12 => Value::Json(self.read_string()?),
+                13 => Value::Uuid(self.read_string()?),
                 _ => return Err(DbError::protocol("unknown value tag")),
             };
             values.push(value);
@@ -451,6 +524,24 @@ mod tests {
         let encoded = encode_message(&message).expect("encode");
         let decoded = decode_message(MessageType::ResultChunk, &encoded).expect("decode");
         assert_eq!(message, decoded);
+    }
+
+    #[test]
+    fn roundtrip_batch_messages() {
+        let request = ProtocolMessage::ExecuteSqlBatch(ExecuteSqlBatch {
+            sql: "SELECT 1; SELECT 2;".to_string(),
+        });
+        let encoded = encode_message(&request).expect("encode request");
+        let decoded =
+            decode_message(MessageType::ExecuteSqlBatch, &encoded).expect("decode request");
+        assert_eq!(request, decoded);
+
+        let complete =
+            ProtocolMessage::ResultBatchComplete(ResultBatchComplete { result_count: 2 });
+        let encoded = encode_message(&complete).expect("encode complete");
+        let decoded =
+            decode_message(MessageType::ResultBatchComplete, &encoded).expect("decode complete");
+        assert_eq!(complete, decoded);
     }
 
     #[tokio::test]

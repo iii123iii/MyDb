@@ -2,10 +2,20 @@ use db_common::{DbError, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColumnType {
+    SmallInt,
     Integer,
     BigInt,
+    Real,
+    Double,
+    Numeric,
     Boolean,
     Text,
+    Date,
+    Timestamp,
+    Binary,
+    Json,
+    Uuid,
+    Null,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,10 +28,19 @@ pub struct ColumnSchema {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     Null,
+    SmallInt(i16),
     Integer(i32),
     BigInt(i64),
+    Real(f32),
+    Double(f64),
+    Numeric(String),
     Boolean(bool),
     Text(String),
+    Date(String),
+    Timestamp(String),
+    Binary(Vec<u8>),
+    Json(String),
+    Uuid(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -51,6 +70,16 @@ impl TryFrom<u8> for ColumnType {
             1 => Ok(Self::BigInt),
             2 => Ok(Self::Boolean),
             3 => Ok(Self::Text),
+            4 => Ok(Self::SmallInt),
+            5 => Ok(Self::Real),
+            6 => Ok(Self::Double),
+            7 => Ok(Self::Numeric),
+            8 => Ok(Self::Date),
+            9 => Ok(Self::Timestamp),
+            10 => Ok(Self::Binary),
+            11 => Ok(Self::Json),
+            12 => Ok(Self::Uuid),
+            13 => Ok(Self::Null),
             _ => Err(DbError::protocol(format!("unknown column type tag: {value}"))),
         }
     }
@@ -63,6 +92,16 @@ impl From<ColumnType> for u8 {
             ColumnType::BigInt => 1,
             ColumnType::Boolean => 2,
             ColumnType::Text => 3,
+            ColumnType::SmallInt => 4,
+            ColumnType::Real => 5,
+            ColumnType::Double => 6,
+            ColumnType::Numeric => 7,
+            ColumnType::Date => 8,
+            ColumnType::Timestamp => 9,
+            ColumnType::Binary => 10,
+            ColumnType::Json => 11,
+            ColumnType::Uuid => 12,
+            ColumnType::Null => 13,
         }
     }
 }

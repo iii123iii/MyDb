@@ -14,7 +14,7 @@ The implementation currently supports:
 
 The implementation currently does not support:
 
-- Full PostgreSQL-class SQL or planner behavior.
+- A complete SQL planner for every SQL feature.
 - Full distributed transactions or fan-out result merging for every SQL form.
 - Production-grade replication and replicated catalog consensus.
 
@@ -113,7 +113,7 @@ Supported shell commands:
 
 - `\\q`, `quit`, `exit`: leave the shell.
 - `\\help`: print help.
-- SQL ending with `;`: execute one statement.
+- SQL ending with `;`: execute one or more statements.
 
 Useful flags:
 
@@ -127,12 +127,13 @@ Useful flags:
 
 `--tls-mode require` enables TLS when the server is configured with cert/key paths.
 
-## Supported SQL Slice
+## SQL Support
 
 Supported:
 
 - `CREATE TABLE name (...);`
 - `INSERT INTO table VALUES (...);`
+- `INSERT INTO table VALUES (...), (...);`
 - `INSERT INTO table (col1, col2) VALUES (...);`
 - `SELECT * FROM table;`
 - `SELECT col1, col2 FROM table WHERE ... LIMIT ...;`
@@ -144,11 +145,12 @@ Supported:
 
 Current parser/executor limits:
 
-- Exactly one SQL statement per request.
+- `ExecuteSql` returns one result set. `ExecuteSqlBatch`, the Rust client `execute_sql_batch`, the Python client `execute_sql_batch`, and the shell can execute multi-statement scripts and return multiple result sets.
 - Joins are intentionally limited to simple inner joins.
-- `INSERT` supports exactly one `VALUES` row.
 - `DELETE ORDER BY/LIMIT` is not supported.
 - Distributed AVG merge is not supported for fan-out reads.
+
+See `docs/sql-support.md` for the executable SQL support matrix.
 
 ## Configuration
 

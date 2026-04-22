@@ -4,10 +4,11 @@ use db_auth::Authenticator;
 use db_common::{DbError, Result, next_identifier};
 use db_coordinator::DatabaseCoordinator;
 use db_protocol::{
-    AuthResponse, AuthResult, ClientHello, ExecuteSql, InternalCatalogRequest,
+    AuthResponse, AuthResult, ClientHello, ExecuteSql, ExecuteSqlBatch, InternalCatalogRequest,
     InternalCatalogSnapshot, InternalExecuteSql, InternalPrepareResult, InternalPrepareSql,
     InternalReplicateAck, InternalReplicateLog, PROTOCOL_VERSION_MAJOR, PROTOCOL_VERSION_MINOR,
-    Ping, Pong, ProtocolMessage, ResultChunk, ResultComplete, ResultMeta, ServerHello,
+    Ping, Pong, ProtocolMessage, ResultBatchComplete, ResultChunk, ResultComplete, ResultMeta,
+    ServerHello,
 };
 use db_protocol_codec::read_frame;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -178,26 +179,38 @@ where
                             continue;
                         }
                     };
+                write_result_set(&mut stream, header.request_id, session_id, &result).await?;
+            }
+            ProtocolMessage::ExecuteSqlBatch(ExecuteSqlBatch { sql }) => {
+                let sql = sql.clone();
+                let coordinator = Arc::clone(&coordinator);
+                let results =
+                    match tokio::task::spawn_blocking(move || coordinator.execute_sql_batch(&sql))
+                        .await
+                        .map_err(|error| {
+                            DbError::invalid_state(format!("batch query task join error: {error}"))
+                        })? {
+                        Ok(results) => results,
+                        Err(error) => {
+                            write_protocol_error(
+                                &mut stream,
+                                session_id,
+                                header.request_id,
+                                &error.message,
+                            )
+                            .await?;
+                            continue;
+                        }
+                    };
+                for result in &results {
+                    write_result_set(&mut stream, header.request_id, session_id, result).await?;
+                }
                 write_message(
                     &mut stream,
                     header.request_id,
                     session_id,
-                    ProtocolMessage::ResultMeta(ResultMeta { columns: result.columns.clone() }),
-                )
-                .await?;
-                write_message(
-                    &mut stream,
-                    header.request_id,
-                    session_id,
-                    ProtocolMessage::ResultChunk(ResultChunk { rows: result.rows.clone() }),
-                )
-                .await?;
-                write_message(
-                    &mut stream,
-                    header.request_id,
-                    session_id,
-                    ProtocolMessage::ResultComplete(ResultComplete {
-                        affected_rows: result.affected_rows,
+                    ProtocolMessage::ResultBatchComplete(ResultBatchComplete {
+                        result_count: results.len() as u32,
                     }),
                 )
                 .await?;
@@ -225,29 +238,7 @@ where
                         continue;
                     }
                 };
-                write_message(
-                    &mut stream,
-                    header.request_id,
-                    session_id,
-                    ProtocolMessage::ResultMeta(ResultMeta { columns: result.columns.clone() }),
-                )
-                .await?;
-                write_message(
-                    &mut stream,
-                    header.request_id,
-                    session_id,
-                    ProtocolMessage::ResultChunk(ResultChunk { rows: result.rows.clone() }),
-                )
-                .await?;
-                write_message(
-                    &mut stream,
-                    header.request_id,
-                    session_id,
-                    ProtocolMessage::ResultComplete(ResultComplete {
-                        affected_rows: result.affected_rows,
-                    }),
-                )
-                .await?;
+                write_result_set(&mut stream, header.request_id, session_id, &result).await?;
             }
             ProtocolMessage::InternalPrepareSql(InternalPrepareSql { sql }) => {
                 let sql = sql.clone();
@@ -353,6 +344,38 @@ where
             }
         }
     }
+}
+
+async fn write_result_set<S>(
+    stream: &mut S,
+    request_id: [u8; 16],
+    session_id: [u8; 16],
+    result: &db_types::ResultSet,
+) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    write_message(
+        stream,
+        request_id,
+        session_id,
+        ProtocolMessage::ResultMeta(ResultMeta { columns: result.columns.clone() }),
+    )
+    .await?;
+    write_message(
+        stream,
+        request_id,
+        session_id,
+        ProtocolMessage::ResultChunk(ResultChunk { rows: result.rows.clone() }),
+    )
+    .await?;
+    write_message(
+        stream,
+        request_id,
+        session_id,
+        ProtocolMessage::ResultComplete(ResultComplete { affected_rows: result.affected_rows }),
+    )
+    .await
 }
 
 fn validate_client_hello(hello: &ClientHello) -> Result<()> {

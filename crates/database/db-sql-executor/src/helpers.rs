@@ -491,12 +491,27 @@ pub(crate) fn compare_values(left: &Value, right: &Value, op: ComparisonOp) -> b
 
 fn compare_ordering(left: &Value, right: &Value) -> Option<Ordering> {
     match (left, right) {
+        (Value::SmallInt(left), Value::SmallInt(right)) => Some(left.cmp(right)),
+        (Value::SmallInt(left), Value::Integer(right)) => Some(i32::from(*left).cmp(right)),
+        (Value::Integer(left), Value::SmallInt(right)) => Some(left.cmp(&i32::from(*right))),
+        (Value::SmallInt(left), Value::BigInt(right)) => Some(i64::from(*left).cmp(right)),
+        (Value::BigInt(left), Value::SmallInt(right)) => Some(left.cmp(&i64::from(*right))),
         (Value::Integer(left), Value::Integer(right)) => Some(left.cmp(right)),
         (Value::Integer(left), Value::BigInt(right)) => Some(i64::from(*left).cmp(right)),
         (Value::BigInt(left), Value::Integer(right)) => Some(left.cmp(&i64::from(*right))),
         (Value::BigInt(left), Value::BigInt(right)) => Some(left.cmp(right)),
+        (Value::Real(left), Value::Real(right)) => left.partial_cmp(right),
+        (Value::Double(left), Value::Double(right)) => left.partial_cmp(right),
+        (Value::Real(left), Value::Double(right)) => f64::from(*left).partial_cmp(right),
+        (Value::Double(left), Value::Real(right)) => left.partial_cmp(&f64::from(*right)),
+        (Value::Numeric(left), Value::Numeric(right)) => Some(left.cmp(right)),
         (Value::Boolean(left), Value::Boolean(right)) => Some(left.cmp(right)),
         (Value::Text(left), Value::Text(right)) => Some(left.cmp(right)),
+        (Value::Date(left), Value::Date(right)) => Some(left.cmp(right)),
+        (Value::Timestamp(left), Value::Timestamp(right)) => Some(left.cmp(right)),
+        (Value::Binary(left), Value::Binary(right)) => Some(left.cmp(right)),
+        (Value::Json(left), Value::Json(right)) => Some(left.cmp(right)),
+        (Value::Uuid(left), Value::Uuid(right)) => Some(left.cmp(right)),
         (Value::Null, Value::Null) => Some(Ordering::Equal),
         _ => None,
     }

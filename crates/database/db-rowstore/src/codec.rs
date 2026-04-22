@@ -11,6 +11,10 @@ fn serialize_row(row: &Row) -> Vec<u8> {
     for value in &row.values {
         match value {
             Value::Null => out.push(0),
+            Value::SmallInt(inner) => {
+                out.push(5);
+                out.extend_from_slice(&inner.to_be_bytes());
+            }
             Value::Integer(inner) => {
                 out.push(1);
                 out.extend_from_slice(&inner.to_be_bytes());
@@ -27,6 +31,36 @@ fn serialize_row(row: &Row) -> Vec<u8> {
                 out.push(4);
                 out.extend_from_slice(&(inner.len() as u32).to_be_bytes());
                 out.extend_from_slice(inner.as_bytes());
+            }
+            Value::Real(inner) => {
+                out.push(6);
+                out.extend_from_slice(&inner.to_bits().to_be_bytes());
+            }
+            Value::Double(inner) => {
+                out.push(7);
+                out.extend_from_slice(&inner.to_bits().to_be_bytes());
+            }
+            Value::Numeric(inner)
+            | Value::Date(inner)
+            | Value::Timestamp(inner)
+            | Value::Json(inner)
+            | Value::Uuid(inner) => {
+                let tag = match value {
+                    Value::Numeric(_) => 8,
+                    Value::Date(_) => 9,
+                    Value::Timestamp(_) => 10,
+                    Value::Json(_) => 12,
+                    Value::Uuid(_) => 13,
+                    _ => unreachable!(),
+                };
+                out.push(tag);
+                out.extend_from_slice(&(inner.len() as u32).to_be_bytes());
+                out.extend_from_slice(inner.as_bytes());
+            }
+            Value::Binary(inner) => {
+                out.push(11);
+                out.extend_from_slice(&(inner.len() as u32).to_be_bytes());
+                out.extend_from_slice(inner);
             }
         }
     }
@@ -99,11 +133,30 @@ fn deserialize_row(bytes: &[u8]) -> Result<Row> {
                         .map_err(|_| DbError::protocol("row text contains invalid UTF-8"))?,
                 )
             }
+            5 => Value::SmallInt(read_i16(bytes, &mut offset)?),
+            6 => Value::Real(f32::from_bits(read_u32(bytes, &mut offset)?)),
+            7 => Value::Double(f64::from_bits(read_u64(bytes, &mut offset)?)),
+            8 => Value::Numeric(read_utf8_value(bytes, &mut offset, "numeric")?),
+            9 => Value::Date(read_utf8_value(bytes, &mut offset, "date")?),
+            10 => Value::Timestamp(read_utf8_value(bytes, &mut offset, "timestamp")?),
+            11 => {
+                let len = read_u32(bytes, &mut offset)? as usize;
+                Value::Binary(read_slice(bytes, &mut offset, len)?.to_vec())
+            }
+            12 => Value::Json(read_utf8_value(bytes, &mut offset, "json")?),
+            13 => Value::Uuid(read_utf8_value(bytes, &mut offset, "uuid")?),
             _ => return Err(DbError::protocol("unknown row value tag")),
         };
         values.push(value);
     }
     Ok(Row { values })
+}
+
+fn read_utf8_value(bytes: &[u8], offset: &mut usize, label: &str) -> Result<String> {
+    let len = read_u32(bytes, offset)? as usize;
+    let slice = read_slice(bytes, offset, len)?;
+    String::from_utf8(slice.to_vec())
+        .map_err(|_| DbError::protocol(format!("row {label} contains invalid UTF-8")))
 }
 
 fn read_slice<'a>(bytes: &'a [u8], offset: &mut usize, len: usize) -> Result<&'a [u8]> {
@@ -136,6 +189,11 @@ fn read_u64(bytes: &[u8], offset: &mut usize) -> Result<u64> {
 fn read_i32(bytes: &[u8], offset: &mut usize) -> Result<i32> {
     let slice = read_slice(bytes, offset, 4)?;
     Ok(i32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+fn read_i16(bytes: &[u8], offset: &mut usize) -> Result<i16> {
+    let slice = read_slice(bytes, offset, 2)?;
+    Ok(i16::from_be_bytes([slice[0], slice[1]]))
 }
 
 fn read_i64(bytes: &[u8], offset: &mut usize) -> Result<i64> {

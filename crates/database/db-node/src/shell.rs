@@ -77,8 +77,13 @@ async fn execute_and_print(
     client: &mut Client,
     sql: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let result = client.execute_sql(sql).await?;
-    print_result_set(&result);
+    let results = client.execute_sql_batch(sql).await?;
+    for (index, result) in results.iter().enumerate() {
+        if results.len() > 1 {
+            println!("Result {}:", index + 1);
+        }
+        print_result_set(result);
+    }
     Ok(())
 }
 

@@ -58,8 +58,17 @@ fn render_row(values: &[String], widths: &[usize]) -> String {
 fn render_value(value: &Value) -> String {
     match value {
         Value::Null => "NULL".to_string(),
+        Value::SmallInt(value) => value.to_string(),
         Value::Integer(value) => value.to_string(),
         Value::BigInt(value) => value.to_string(),
+        Value::Real(value) => value.to_string(),
+        Value::Double(value) => value.to_string(),
+        Value::Numeric(value)
+        | Value::Date(value)
+        | Value::Timestamp(value)
+        | Value::Json(value)
+        | Value::Uuid(value) => value.clone(),
+        Value::Binary(value) => format!("{value:?}"),
         Value::Boolean(value) => value.to_string(),
         Value::Text(value) => value.clone(),
     }

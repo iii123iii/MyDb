@@ -272,3 +272,20 @@ fn distributed_inner_join_is_rejected_instead_of_single_shard_execution() {
         .expect_err("distributed join should be rejected");
     assert!(error.to_string().contains("distributed INNER JOIN"));
 }
+
+#[test]
+fn executes_multi_statement_batch() {
+    let coordinator = DatabaseCoordinator::new();
+    let results = coordinator
+        .execute_sql_batch(
+            "CREATE TABLE users (id INT NOT NULL, name TEXT NOT NULL);
+             INSERT INTO users VALUES (1, 'alice'), (2, 'bob');
+             SELECT name FROM users ORDER BY id;",
+        )
+        .expect("execute batch");
+
+    assert_eq!(results.len(), 3);
+    assert_eq!(results[0].affected_rows, 0);
+    assert_eq!(results[1].affected_rows, 2);
+    assert_eq!(results[2].rows.len(), 2);
+}

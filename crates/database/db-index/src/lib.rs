@@ -7,20 +7,38 @@ use db_types::Value;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum IndexKey {
     Null,
+    SmallInt(i16),
     Integer(i32),
     BigInt(i64),
+    Real(u32),
+    Double(u64),
+    Numeric(String),
     Boolean(bool),
     Text(String),
+    Date(String),
+    Timestamp(String),
+    Binary(Vec<u8>),
+    Json(String),
+    Uuid(String),
 }
 
 impl From<&Value> for IndexKey {
     fn from(value: &Value) -> Self {
         match value {
             Value::Null => Self::Null,
+            Value::SmallInt(v) => Self::SmallInt(*v),
             Value::Integer(v) => Self::Integer(*v),
             Value::BigInt(v) => Self::BigInt(*v),
+            Value::Real(v) => Self::Real(v.to_bits()),
+            Value::Double(v) => Self::Double(v.to_bits()),
+            Value::Numeric(v) => Self::Numeric(v.clone()),
             Value::Boolean(v) => Self::Boolean(*v),
             Value::Text(v) => Self::Text(v.clone()),
+            Value::Date(v) => Self::Date(v.clone()),
+            Value::Timestamp(v) => Self::Timestamp(v.clone()),
+            Value::Binary(v) => Self::Binary(v.clone()),
+            Value::Json(v) => Self::Json(v.clone()),
+            Value::Uuid(v) => Self::Uuid(v.clone()),
         }
     }
 }

@@ -10,9 +10,19 @@ class ColumnType(Enum):
     BIGINT = 1
     BOOLEAN = 2
     TEXT = 3
+    SMALLINT = 4
+    REAL = 5
+    DOUBLE = 6
+    NUMERIC = 7
+    DATE = 8
+    TIMESTAMP = 9
+    BINARY = 10
+    JSON = 11
+    UUID = 12
+    NULL = 13
 
 
-Value = Union[None, int, bool, str]
+Value = Union[None, int, float, bool, str, bytes]
 
 
 @dataclass(slots=True)

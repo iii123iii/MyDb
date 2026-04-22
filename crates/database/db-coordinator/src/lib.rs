@@ -187,6 +187,19 @@ impl DatabaseCoordinator {
         self.execute_statement(statement, sql, true)
     }
 
+    pub fn execute_sql_batch(&self, sql: &str) -> Result<Vec<ResultSet>> {
+        let script = db_sql_parser::parse_sql_script(sql)?;
+        let mut results = Vec::with_capacity(script.statements.len());
+        for statement in script.statements {
+            results.push(self.execute_statement(
+                statement.statement,
+                &statement.original_sql,
+                true,
+            )?);
+        }
+        Ok(results)
+    }
+
     pub fn replay_sql(&self, sql: &str) -> Result<ResultSet> {
         let statement = parse_sql(sql)?;
         self.execute_statement(statement, sql, false)
@@ -801,6 +814,7 @@ impl DatabaseCoordinator {
                 Ok(())
             }
             Statement::Insert { table, .. }
+            | Statement::InsertRows { table, .. }
             | Statement::Update { table, .. }
             | Statement::Delete { table, .. } => {
                 let _ = self.catalog.get_table(table)?;
@@ -1100,6 +1114,7 @@ fn statement_table(statement: &Statement) -> Option<&str> {
     match statement {
         Statement::CreateTable { name, .. } => Some(name),
         Statement::Insert { table, .. }
+        | Statement::InsertRows { table, .. }
         | Statement::Update { table, .. }
         | Statement::Delete { table, .. } => Some(table),
         Statement::Select { source, .. } => match source.as_ref() {
@@ -1112,6 +1127,9 @@ fn statement_table(statement: &Statement) -> Option<&str> {
 fn routing_key(table: &str, statement: &Statement) -> String {
     let suffix = match statement {
         Statement::Insert { values, .. } => values.first().map(render_value_for_routing),
+        Statement::InsertRows { rows, .. } => {
+            rows.first().and_then(|values| values.first()).map(render_value_for_routing)
+        }
         Statement::Select { filter, .. }
         | Statement::Update { filter, .. }
         | Statement::Delete { filter, .. } => {
@@ -1224,8 +1242,17 @@ fn render_order_by_expr(expr: &db_sql_parser::OrderByExpr) -> String {
 fn render_value_for_routing(value: &Value) -> String {
     match value {
         Value::Null => "null".to_string(),
+        Value::SmallInt(value) => value.to_string(),
         Value::Integer(value) => value.to_string(),
         Value::BigInt(value) => value.to_string(),
+        Value::Real(value) => value.to_string(),
+        Value::Double(value) => value.to_string(),
+        Value::Numeric(value)
+        | Value::Date(value)
+        | Value::Timestamp(value)
+        | Value::Json(value)
+        | Value::Uuid(value) => value.clone(),
+        Value::Binary(value) => format!("{value:?}"),
         Value::Boolean(value) => value.to_string(),
         Value::Text(value) => value.clone(),
     }
@@ -1385,8 +1412,16 @@ fn render_comparison_op(op: ComparisonOp) -> &'static str {
 fn render_literal(value: &Value) -> String {
     match value {
         Value::Null => "NULL".to_string(),
+        Value::SmallInt(value) => value.to_string(),
         Value::Integer(value) => value.to_string(),
         Value::BigInt(value) => value.to_string(),
+        Value::Real(value) => value.to_string(),
+        Value::Double(value) => value.to_string(),
+        Value::Numeric(value) => value.clone(),
+        Value::Date(value) | Value::Timestamp(value) | Value::Json(value) | Value::Uuid(value) => {
+            format!("'{}'", value.replace('\'', "''"))
+        }
+        Value::Binary(value) => format!("'{value:?}'"),
         Value::Boolean(value) => value.to_string(),
         Value::Text(value) => format!("'{}'", value.replace('\'', "''")),
     }

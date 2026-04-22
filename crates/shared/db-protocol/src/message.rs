@@ -1,10 +1,10 @@
 use db_types::ResultSet;
 
 use crate::{
-    AuthRequest, AuthResponse, AuthResult, ClientHello, ErrorResponse, ExecuteSql,
+    AuthRequest, AuthResponse, AuthResult, ClientHello, ErrorResponse, ExecuteSql, ExecuteSqlBatch,
     InternalCatalogRequest, InternalCatalogSnapshot, InternalExecuteSql, InternalPrepareResult,
     InternalPrepareSql, InternalReplicateAck, InternalReplicateLog, MessageType, Ping, Pong,
-    ResultChunk, ResultComplete, ResultMeta, ServerHello,
+    ResultBatchComplete, ResultChunk, ResultComplete, ResultMeta, ServerHello,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -17,6 +17,7 @@ pub enum ProtocolMessage {
     Ping(Ping),
     Pong(Pong),
     ExecuteSql(ExecuteSql),
+    ExecuteSqlBatch(ExecuteSqlBatch),
     InternalExecuteSql(InternalExecuteSql),
     InternalPrepareSql(InternalPrepareSql),
     InternalPrepareResult(InternalPrepareResult),
@@ -27,6 +28,7 @@ pub enum ProtocolMessage {
     ResultMeta(ResultMeta),
     ResultChunk(ResultChunk),
     ResultComplete(ResultComplete),
+    ResultBatchComplete(ResultBatchComplete),
     Error(ErrorResponse),
 }
 
@@ -41,6 +43,7 @@ impl ProtocolMessage {
             Self::Ping(_) => MessageType::Ping,
             Self::Pong(_) => MessageType::Pong,
             Self::ExecuteSql(_) => MessageType::ExecuteSql,
+            Self::ExecuteSqlBatch(_) => MessageType::ExecuteSqlBatch,
             Self::InternalExecuteSql(_) => MessageType::InternalExecuteSql,
             Self::InternalPrepareSql(_) => MessageType::InternalPrepareSql,
             Self::InternalPrepareResult(_) => MessageType::InternalPrepareResult,
@@ -51,6 +54,7 @@ impl ProtocolMessage {
             Self::ResultMeta(_) => MessageType::ResultMeta,
             Self::ResultChunk(_) => MessageType::ResultChunk,
             Self::ResultComplete(_) => MessageType::ResultComplete,
+            Self::ResultBatchComplete(_) => MessageType::ResultBatchComplete,
             Self::Error(_) => MessageType::Error,
         }
     }
