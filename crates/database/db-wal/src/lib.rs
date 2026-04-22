@@ -7,5 +7,6 @@ mod tests;
 
 pub use log::OperationLog;
 pub use record::{
-    DistributedTxnRole, DistributedTxnState, LogEntryId, PageDelta, PageRecoveryPlan,
+    CheckpointStats, DistributedTxnRole, DistributedTxnState, LogEntryId, LogSequenceNumber,
+    PageDelta, PageRecoveryPlan,
 };

@@ -82,7 +82,7 @@ pub(crate) fn serialize_versioned_row(row: &VersionedRow) -> Vec<u8> {
     out
 }
 
-fn deserialize_versioned_row(bytes: &[u8]) -> Result<VersionedRow> {
+pub(crate) fn deserialize_versioned_row(bytes: &[u8]) -> Result<VersionedRow> {
     if !bytes.starts_with(MVCC_RECORD_MAGIC) {
         return Ok(VersionedRow {
             created_by: SYSTEM_TXN_ID,
@@ -104,6 +104,13 @@ fn deserialize_versioned_row(bytes: &[u8]) -> Result<VersionedRow> {
 
 pub(crate) fn read_versioned_records(store: &PageStore) -> Result<Vec<VersionedRow>> {
     store.read_all_records()?.into_iter().map(|record| deserialize_versioned_row(&record)).collect()
+}
+
+pub(crate) fn for_each_versioned_record<F>(store: &PageStore, mut visit: F) -> Result<()>
+where
+    F: FnMut(VersionedRow) -> Result<()>,
+{
+    store.for_each_record(|record| visit(deserialize_versioned_row(&record)?))
 }
 
 pub(crate) fn persist_versioned_records(store: &PageStore, rows: &[VersionedRow]) -> Result<()> {

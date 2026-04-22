@@ -7,6 +7,7 @@ This document lists SQL forms that the engine accepts and executes. SQL that is 
 | Area | Supported forms | Notes |
 | --- | --- | --- |
 | Create table | `CREATE TABLE name (...)` | Supports `INT`, `BIGINT`, `BOOLEAN`, text-like types, and additional stored type tags. `NOT NULL` is enforced for inserts with explicit column lists. |
+| Create index | `CREATE INDEX name ON table (column)` | Non-unique, single-column B-tree indexes. Equality and range filters can use indexes. |
 | Insert | `INSERT INTO table VALUES (...)` and `INSERT INTO table VALUES (...), (...)` | Column lists are supported. Multi-row `VALUES` batches execute as one statement. |
 | Select | `SELECT *`, column projection, `WHERE`, `ORDER BY`, `OFFSET`, `LIMIT` | Filters support column-to-literal comparisons with `AND` and `OR`. |
 | Aggregates | `COUNT`, `SUM`, `AVG`, `MIN`, `MAX` | Aggregate-only projections are supported. |
@@ -17,7 +18,14 @@ This document lists SQL forms that the engine accepts and executes. SQL that is 
 
 ## Unsupported Statements
 
-Unsupported SQL is rejected with a clear error instead of being accepted as parse-only SQL. Examples include advanced joins, subqueries, set operations, full transaction scripts, views, schemas, sequences, and table alteration.
+Unsupported SQL is rejected with a clear error instead of being accepted as parse-only SQL. Examples include advanced joins, subqueries, set operations, full transaction scripts, views, schemas, sequences, table alteration, unique indexes, partial indexes, expression indexes, and multi-column indexes.
+
+## Index Semantics
+
+- Index definitions are persisted, while B-tree contents are rebuilt from table rows on startup.
+- `NULL` sorts first in index order.
+- Equality predicates against `NULL`, such as `WHERE col = NULL`, return no rows.
+- Low-cardinality indexes can create large in-memory row-id vectors in this implementation.
 
 ## Compatibility
 

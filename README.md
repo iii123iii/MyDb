@@ -7,7 +7,9 @@ The implementation currently supports:
 - A custom TCP protocol with hello, auth, ping, and SQL execution frames.
 - Username/password authentication with optional PBKDF2 password hashes.
 - `CREATE TABLE`, `INSERT`, `SELECT`, `UPDATE`, and `DELETE`.
+- Single-column `CREATE INDEX` with planner-selected equality and range scans.
 - Persistent catalog, page-backed table storage, and a write-ahead operation log.
+- WAL checkpointing and MVCC vacuum maintenance for persistent storage.
 - A built-in shell for interactive or one-shot SQL execution.
 - TLS client/server transport.
 - Cluster-aware shard routing and remote shard execution.
@@ -15,6 +17,7 @@ The implementation currently supports:
 The implementation currently does not support:
 
 - A complete SQL planner for every SQL feature.
+- Composite, unique, partial, or expression indexes.
 - Full distributed transactions or fan-out result merging for every SQL form.
 - Production-grade replication and replicated catalog consensus.
 
@@ -73,6 +76,12 @@ Defaults:
 - `DB_TLS_MODE=disabled`
 - `DB_NODE_ID=1`
 - `DB_CLUSTER_NODES=` optional `id=host:port,...`
+- `DB_MAINTENANCE_ENABLED=true`
+- `DB_CHECKPOINT_INTERVAL_SECS=60`
+- `DB_CHECKPOINT_WAL_BYTES=16777216`
+- `DB_CHECKPOINT_MAX_WAL_BYTES=268435456`
+- `DB_VACUUM_INTERVAL_SECS=60`
+- `DB_VACUUM_MIN_DEAD_ROWS=1000`
 
 Open the shell against the local server:
 
@@ -140,6 +149,7 @@ Supported:
 - `SELECT ... ORDER BY ... OFFSET ... LIMIT ...;`
 - `SELECT COUNT(*), SUM(...), MIN(...), MAX(...);`
 - simple `INNER JOIN ... ON ...`
+- `CREATE INDEX index_name ON table (column);`
 - `UPDATE table SET col = value WHERE ...;`
 - `DELETE FROM table WHERE ...;`
 
@@ -147,6 +157,9 @@ Current parser/executor limits:
 
 - `ExecuteSql` returns one result set. `ExecuteSqlBatch`, the Rust client `execute_sql_batch`, the Python client `execute_sql_batch`, and the shell can execute multi-statement scripts and return multiple result sets.
 - Joins are intentionally limited to simple inner joins.
+- Indexes are non-unique, single-column, in-memory B-tree structures rebuilt from the rowstore on startup.
+- `NULL` sorts first inside indexes, but equality predicates such as `WHERE col = NULL` return no rows.
+- Low-cardinality indexes can hold large row-id vectors in memory; this implementation favors correctness over compact posting-list storage.
 - `DELETE ORDER BY/LIMIT` is not supported.
 - Distributed AVG merge is not supported for fan-out reads.
 

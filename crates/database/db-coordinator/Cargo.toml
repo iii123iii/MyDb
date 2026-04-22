@@ -14,6 +14,7 @@ db-replication = { path = "../db-replication" }
 db-recovery = { path = "../db-recovery" }
 db-rowstore = { path = "../db-rowstore" }
 db-sharding = { path = "../db-sharding" }
+db-planner = { path = "../db-planner" }
 db-sql-executor = { path = "../db-sql-executor" }
 db-sql-parser = { path = "../db-sql-parser" }
 db-types = { path = "../../shared/db-types" }

@@ -9,6 +9,7 @@ authors.workspace = true
 db-catalog = { path = "../db-catalog" }
 db-common = { path = "../../shared/db-common" }
 db-index = { path = "../db-index" }
+db-planner = { path = "../db-planner" }
 db-rowstore = { path = "../db-rowstore" }
 db-sql-parser = { path = "../db-sql-parser" }
 db-txn = { path = "../db-txn" }

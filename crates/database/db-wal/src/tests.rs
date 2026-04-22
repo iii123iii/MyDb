@@ -121,3 +121,33 @@ fn reports_committed_entry_ids() {
 
     let _ = fs::remove_file(&temp);
 }
+
+#[test]
+fn checkpoint_compacts_committed_records_and_keeps_distributed_state() {
+    let temp = std::env::temp_dir().join(format!("db-wal-checkpoint-{}.log", std::process::id()));
+    let _ = fs::remove_file(&temp);
+
+    let log = OperationLog::open(&temp).expect("open log");
+    log.append_statement("CREATE TABLE t (id INT);").expect("append statement");
+    let distributed_id = [3_u8; 16];
+    log.append_distributed_txn_state(&DistributedTxnState {
+        distributed_id,
+        role: DistributedTxnRole::Coordinator,
+        sql: "INSERT INTO t VALUES (1);".to_string(),
+        statement_entry_id: None,
+        local_applied: true,
+        remote_nodes: vec![2],
+        remote_applied: vec![2],
+        completed: true,
+    })
+    .expect("append state");
+
+    let before = log.len_bytes().expect("len before");
+    let stats = log.checkpoint().expect("checkpoint");
+    assert_eq!(stats.before_bytes, before);
+    assert!(stats.after_bytes < before);
+    assert!(log.load_statements().expect("load statements").is_empty());
+    assert_eq!(log.load_distributed_txn_states().expect("load states").len(), 1);
+
+    let _ = fs::remove_file(&temp);
+}

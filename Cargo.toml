@@ -15,6 +15,7 @@ members = [
     "crates/database/db-replication",
     "crates/database/db-rowstore",
     "crates/database/db-sharding",
+    "crates/database/db-planner",
     "crates/database/db-sql-executor",
     "crates/database/db-sql-parser",
     "crates/database/db-txn",

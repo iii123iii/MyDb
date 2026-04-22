@@ -31,6 +31,27 @@ fn recovers_from_catalog_and_page_files_without_wal_replay() {
 }
 
 #[test]
+fn rebuilds_cataloged_indexes_after_restart() {
+    let dir = std::env::temp_dir().join(format!("db-index-rebuild-{:x?}", next_identifier()));
+    let _ = fs::remove_dir_all(&dir);
+
+    let coordinator = DatabaseCoordinator::with_storage(&dir).expect("open coordinator");
+    coordinator
+        .execute_sql("CREATE TABLE users (id INT NOT NULL, age INT NOT NULL);")
+        .expect("create table");
+    coordinator.execute_sql("INSERT INTO users VALUES (1, 10), (2, 20);").expect("insert");
+    coordinator.execute_sql("CREATE INDEX idx_users_age ON users (age);").expect("index");
+
+    let recovered = DatabaseCoordinator::with_storage(&dir).expect("restart");
+    let rows =
+        recovered.execute_sql("SELECT id FROM users WHERE age = 20;").expect("indexed select");
+    assert_eq!(rows.rows.len(), 1);
+    assert_eq!(recovered.rebuild_all_indexes().expect("stats").indexes_rebuilt, 1);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn replays_only_committed_wal_entries() {
     let path = std::env::temp_dir().join(format!("db-coordinator-{}.log", std::process::id()));
     let _ = fs::remove_file(&path);

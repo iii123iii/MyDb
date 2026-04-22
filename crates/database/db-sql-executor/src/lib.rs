@@ -4,4 +4,4 @@ mod helpers;
 #[cfg(test)]
 mod tests;
 
-pub use executor::SqlExecutor;
+pub use executor::{IndexRebuildStats, SqlExecutor};

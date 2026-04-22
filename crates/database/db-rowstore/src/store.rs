@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -10,7 +10,10 @@ use db_mvcc::{SYSTEM_TXN_ID, TxnState, VersionedRow};
 use db_txn::{Transaction, TransactionManager};
 use db_types::{Row, Value};
 
-use crate::codec::{persist_versioned_records, read_versioned_records, serialize_versioned_row};
+use crate::codec::{
+    for_each_versioned_record, persist_versioned_records, read_versioned_records,
+    serialize_versioned_row,
+};
 
 #[derive(Debug, Clone)]
 pub struct RowStore {
@@ -283,6 +286,39 @@ impl RowStore {
         }
     }
 
+    pub fn delete_row_ids_txn(
+        &self,
+        table: &TableDefinition,
+        txn: Transaction,
+        transactions: Option<&TransactionManager>,
+        row_ids: &[u64],
+    ) -> Result<u64> {
+        let row_ids = row_ids.iter().copied().collect::<HashSet<_>>();
+        let states = transaction_states(transactions)?;
+
+        if let Some(path) = self.table_path(&table.name) {
+            let _guard = self
+                .io_lock
+                .lock()
+                .map_err(|_| DbError::invalid_state("rowstore io lock poisoned"))?;
+            let store = PageStore::open(path)?;
+            let mut rows = read_versioned_records(&store)?;
+            let affected_rows = mark_deleted_row_ids(&mut rows, txn.id, &states, &row_ids);
+            persist_versioned_records(&store, &rows)?;
+            Ok(affected_rows)
+        } else {
+            let mut rows = self
+                .memory_rows
+                .write()
+                .map_err(|_| DbError::invalid_state("rowstore memory lock poisoned"))?;
+            let affected_rows = rows
+                .get_mut(&table.name)
+                .map(|table_rows| mark_deleted_row_ids(table_rows, txn.id, &states, &row_ids))
+                .unwrap_or(0);
+            Ok(affected_rows)
+        }
+    }
+
     pub fn replace_rows_txn(
         &self,
         table: &TableDefinition,
@@ -373,6 +409,33 @@ impl RowStore {
         Ok(())
     }
 
+    pub fn vacuum_table(
+        &self,
+        table: &TableDefinition,
+        transactions: &TransactionManager,
+    ) -> Result<VacuumStats> {
+        let states = transaction_states(Some(transactions))?;
+        if let Some(path) = self.table_path(&table.name) {
+            let _guard = self
+                .io_lock
+                .lock()
+                .map_err(|_| DbError::invalid_state("rowstore io lock poisoned"))?;
+            return vacuum_records_atomic(&path, &states);
+        }
+
+        let mut rows = self
+            .memory_rows
+            .write()
+            .map_err(|_| DbError::invalid_state("rowstore memory lock poisoned"))?;
+        let Some(table_rows) = rows.get_mut(&table.name) else {
+            return Ok(VacuumStats::default());
+        };
+        let original = std::mem::take(table_rows);
+        let (survivors, stats) = vacuum_rows(original, &states);
+        *table_rows = survivors;
+        Ok(stats)
+    }
+
     pub fn path_is_persistent(&self) -> bool {
         self.data_dir.is_some()
     }
@@ -380,6 +443,13 @@ impl RowStore {
     fn table_path(&self, table_name: &str) -> Option<PathBuf> {
         self.data_dir.as_ref().map(|root| root.join(format!("{table_name}.pages")))
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct VacuumStats {
+    pub scanned_versions: usize,
+    pub removed_versions: usize,
+    pub cleared_rolled_back_deletes: usize,
 }
 
 impl Default for RowStore {
@@ -442,4 +512,104 @@ where
     }
 
     affected_rows
+}
+
+fn mark_deleted_row_ids(
+    rows: &mut [VersionedRow],
+    txn_id: u64,
+    states: &HashMap<u64, TxnState>,
+    row_ids: &HashSet<u64>,
+) -> u64 {
+    let mut affected_rows = 0;
+    for (index, row) in rows.iter_mut().enumerate() {
+        let row_id = index as u64 + 1;
+        if !row_ids.contains(&row_id) {
+            continue;
+        }
+        if !row.is_visible_to(txn_id, |id| state_from_snapshot(states, id)) {
+            continue;
+        }
+        let can_replace_delete = row.deleted_by.is_none_or(|deleted_by| {
+            matches!(state_from_snapshot(states, deleted_by), TxnState::RolledBack)
+        });
+        if !can_replace_delete {
+            continue;
+        }
+        row.deleted_by = Some(txn_id);
+        affected_rows += 1;
+    }
+    affected_rows
+}
+
+fn vacuum_rows(
+    rows: Vec<VersionedRow>,
+    states: &HashMap<u64, TxnState>,
+) -> (Vec<VersionedRow>, VacuumStats) {
+    let mut stats = VacuumStats { scanned_versions: rows.len(), ..VacuumStats::default() };
+    let mut survivors = Vec::with_capacity(rows.len());
+    for mut row in rows {
+        if matches!(state_from_snapshot(states, row.created_by), TxnState::RolledBack) {
+            stats.removed_versions += 1;
+            continue;
+        }
+        if row.deleted_by.is_some_and(|deleted_by| {
+            matches!(state_from_snapshot(states, deleted_by), TxnState::RolledBack)
+        }) {
+            row.deleted_by = None;
+            stats.cleared_rolled_back_deletes += 1;
+        }
+        if row.deleted_by.is_some_and(|deleted_by| {
+            matches!(state_from_snapshot(states, deleted_by), TxnState::Committed)
+        }) {
+            stats.removed_versions += 1;
+            continue;
+        }
+        survivors.push(row);
+    }
+    (survivors, stats)
+}
+
+fn vacuum_records_atomic(
+    path: &std::path::Path,
+    states: &HashMap<u64, TxnState>,
+) -> Result<VacuumStats> {
+    let source = PageStore::open(path)?;
+    let tmp_path = path.with_extension("pages.vacuum.tmp");
+    let _ = fs::remove_file(&tmp_path);
+    let tmp_store = PageStore::open(&tmp_path)?;
+    let mut stats = VacuumStats::default();
+
+    for_each_versioned_record(&source, |mut row| {
+        stats.scanned_versions += 1;
+        if matches!(state_from_snapshot(states, row.created_by), TxnState::RolledBack) {
+            stats.removed_versions += 1;
+            return Ok(());
+        }
+        if row.deleted_by.is_some_and(|deleted_by| {
+            matches!(state_from_snapshot(states, deleted_by), TxnState::RolledBack)
+        }) {
+            row.deleted_by = None;
+            stats.cleared_rolled_back_deletes += 1;
+        }
+        if row.deleted_by.is_some_and(|deleted_by| {
+            matches!(state_from_snapshot(states, deleted_by), TxnState::Committed)
+        }) {
+            stats.removed_versions += 1;
+            return Ok(());
+        }
+        tmp_store.append_record(&serialize_versioned_row(&row))?;
+        Ok(())
+    })?;
+
+    if stats.removed_versions > 0 || stats.cleared_rolled_back_deletes > 0 {
+        fs::rename(&tmp_path, path)?;
+        if let Some(parent) = path.parent()
+            && let Ok(dir) = OpenOptions::new().read(true).open(parent)
+        {
+            let _ = dir.sync_data();
+        }
+    } else {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    Ok(stats)
 }

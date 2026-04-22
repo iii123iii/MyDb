@@ -9,21 +9,31 @@ use db_buffer::PAGE_SIZE;
 use db_catalog::Catalog;
 use db_client_core::ClientCore;
 use db_common::{DbError, Result, next_identifier};
+use db_planner::QueryPlanner;
 use db_recovery::{recover_page_files, replayable_statements};
 use db_replication::ReplicaGroup;
 use db_rowstore::RowStore;
 use db_sharding::ShardMap;
+use db_sql_executor::IndexRebuildStats;
 use db_sql_executor::SqlExecutor;
 use db_sql_parser::{
     AggregateFunction, ComparisonOp, FilterExpr, Projection, SelectExpr, SelectSource, Statement,
     parse_sql,
 };
 use db_types::{ResultSet, Value};
-use db_wal::{DistributedTxnRole, DistributedTxnState, LogEntryId, OperationLog};
+use db_wal::{CheckpointStats, DistributedTxnRole, DistributedTxnState, LogEntryId, OperationLog};
 
 use crate::route::{DEFAULT_REPLICA_COUNT, DEFAULT_SHARD_COUNT};
 
 pub use crate::route::{ExecutionRoute, ReplicationRoute};
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MaintenanceStats {
+    pub checkpoint: CheckpointStats,
+    pub vacuum: db_rowstore::VacuumStats,
+    pub indexes_rebuilt: usize,
+    pub rows_indexed: usize,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DistributedTxnRecord {
@@ -135,6 +145,7 @@ impl DatabaseCoordinator {
         coordinator.restore_replica_groups()?;
         coordinator.recover_distributed_transactions()?;
         coordinator.reconcile_catalog_from_cluster()?;
+        coordinator.rebuild_all_indexes()?;
         Ok(coordinator)
     }
 
@@ -179,6 +190,7 @@ impl DatabaseCoordinator {
         coordinator.recover()?;
         coordinator.recover_distributed_transactions()?;
         coordinator.reconcile_catalog_from_cluster()?;
+        coordinator.rebuild_all_indexes()?;
         Ok(coordinator)
     }
 
@@ -302,6 +314,82 @@ impl DatabaseCoordinator {
             .map_err(|_| DbError::invalid_state("execution route lock poisoned"))
     }
 
+    pub fn rebuild_all_indexes(&self) -> Result<IndexRebuildStats> {
+        self.executor.rebuild_all_indexes()
+    }
+
+    pub fn run_checkpoint_once(
+        &self,
+        min_wal_bytes: u64,
+        max_wal_bytes: u64,
+    ) -> Result<CheckpointStats> {
+        let Some(operation_log) = &self.operation_log else {
+            return Ok(CheckpointStats::default());
+        };
+        if !self.rowstore.path_is_persistent() {
+            return Ok(CheckpointStats::default());
+        }
+        let _guard = self
+            .state_lock
+            .lock()
+            .map_err(|_| DbError::invalid_state("maintenance lock poisoned"))?;
+        let wal_bytes = operation_log.len_bytes()?;
+        if wal_bytes < min_wal_bytes {
+            return Ok(CheckpointStats {
+                checkpoint_lsn: operation_log.current_lsn()?,
+                before_bytes: wal_bytes,
+                after_bytes: wal_bytes,
+                retained_distributed_states: 0,
+            });
+        }
+        if wal_bytes > max_wal_bytes {
+            return Ok(CheckpointStats {
+                checkpoint_lsn: operation_log.current_lsn()?,
+                before_bytes: wal_bytes,
+                after_bytes: wal_bytes,
+                retained_distributed_states: 0,
+            });
+        }
+        operation_log.checkpoint()
+    }
+
+    pub fn run_vacuum_once(&self, min_dead_rows: usize) -> Result<MaintenanceStats> {
+        let _guard = self
+            .state_lock
+            .lock()
+            .map_err(|_| DbError::invalid_state("maintenance lock poisoned"))?;
+        let mut stats = MaintenanceStats::default();
+        for table in self.catalog.table_names()? {
+            let definition = self.catalog.get_table(&table)?;
+            let vacuum = self.rowstore.vacuum_table(&definition, self.executor.transactions())?;
+            if vacuum.removed_versions < min_dead_rows && vacuum.cleared_rolled_back_deletes == 0 {
+                stats.vacuum.scanned_versions += vacuum.scanned_versions;
+                stats.vacuum.removed_versions += vacuum.removed_versions;
+                continue;
+            }
+            stats.vacuum.scanned_versions += vacuum.scanned_versions;
+            stats.vacuum.removed_versions += vacuum.removed_versions;
+            stats.vacuum.cleared_rolled_back_deletes += vacuum.cleared_rolled_back_deletes;
+            let rebuild = self.executor.rebuild_all_indexes()?;
+            stats.indexes_rebuilt += rebuild.indexes_rebuilt;
+            stats.rows_indexed += rebuild.rows_indexed;
+        }
+        let _ = self.executor.transactions().compact_finished_states()?;
+        Ok(stats)
+    }
+
+    pub fn run_maintenance_once(
+        &self,
+        min_wal_bytes: u64,
+        max_wal_bytes: u64,
+        min_dead_rows: usize,
+    ) -> Result<MaintenanceStats> {
+        let checkpoint = self.run_checkpoint_once(min_wal_bytes, max_wal_bytes)?;
+        let mut stats = self.run_vacuum_once(min_dead_rows)?;
+        stats.checkpoint = checkpoint;
+        Ok(stats)
+    }
+
     fn recover(&self) -> Result<()> {
         let Some(operation_log) = &self.operation_log else {
             return Ok(());
@@ -396,7 +484,7 @@ impl DatabaseCoordinator {
         sql: &str,
         persist: bool,
     ) -> Result<ResultSet> {
-        if let Statement::CreateTable { .. } = &statement {
+        if let Statement::CreateTable { .. } | Statement::CreateIndex { .. } = &statement {
             return self.execute_create_table_clusterwide(statement, sql, persist);
         }
         if self.cluster_nodes.len() > 1
@@ -456,6 +544,15 @@ impl DatabaseCoordinator {
         entry_id_override: Option<LogEntryId>,
     ) -> Result<ResultSet> {
         let is_mutating = statement.is_mutating();
+        let _maintenance_guard = if persist && is_mutating {
+            Some(
+                self.state_lock
+                    .lock()
+                    .map_err(|_| DbError::invalid_state("maintenance lock poisoned"))?,
+            )
+        } else {
+            None
+        };
         let mut pending_entry = None;
         let mut before_pages = None;
         if persist && is_mutating {
@@ -474,7 +571,8 @@ impl DatabaseCoordinator {
             }
             pending_entry = Some(entry_id);
         }
-        let result = self.executor.execute(statement)?;
+        let plan = QueryPlanner::new(self.catalog.clone()).plan(statement)?;
+        let result = self.executor.execute_plan(plan)?;
         self.record_route(route.clone())?;
         if persist && is_mutating && replicate_remote_log {
             self.record_replication(&route, sql)?;
@@ -813,6 +911,22 @@ impl DatabaseCoordinator {
                 }
                 Ok(())
             }
+            Statement::CreateIndex { name, table, column } => {
+                let definition = self.catalog.get_table(table)?;
+                if self.catalog.get_index(name).is_ok() {
+                    return Err(DbError::invalid_input(format!("index '{name}' already exists")));
+                }
+                if !definition
+                    .columns
+                    .iter()
+                    .any(|candidate| candidate.name.eq_ignore_ascii_case(column))
+                {
+                    return Err(DbError::invalid_input(format!(
+                        "unknown index column '{table}.{column}'"
+                    )));
+                }
+                Ok(())
+            }
             Statement::Insert { table, .. }
             | Statement::InsertRows { table, .. }
             | Statement::Update { table, .. }
@@ -1113,6 +1227,7 @@ fn shard_map_for_cluster(local_node_id: u64, cluster_nodes: &HashMap<u64, String
 fn statement_table(statement: &Statement) -> Option<&str> {
     match statement {
         Statement::CreateTable { name, .. } => Some(name),
+        Statement::CreateIndex { table, .. } => Some(table),
         Statement::Insert { table, .. }
         | Statement::InsertRows { table, .. }
         | Statement::Update { table, .. }
@@ -1135,7 +1250,7 @@ fn routing_key(table: &str, statement: &Statement) -> String {
         | Statement::Delete { filter, .. } => {
             primary_filter_value(filter.as_ref()).map(render_value_for_routing)
         }
-        Statement::CreateTable { .. } => None,
+        Statement::CreateTable { .. } | Statement::CreateIndex { .. } => None,
     }
     .unwrap_or_else(|| table.to_string());
     format!("{table}:{suffix}")

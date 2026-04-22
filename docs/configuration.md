@@ -11,6 +11,12 @@
 | `DB_USERNAME` | No | `admin` | Used for simple username/password auth. |
 | `DB_PASSWORD` | No | `admin` | Used for simple username/password auth. |
 | `DB_DATA_DIR` | No | `./data` | Root directory for `catalog.meta`, `operations.log`, and `tables/`. |
+| `DB_MAINTENANCE_ENABLED` | No | `true` | Enables background checkpoint/vacuum maintenance in `db-node serve`. |
+| `DB_CHECKPOINT_INTERVAL_SECS` | No | `60` | Background checkpoint loop interval. |
+| `DB_CHECKPOINT_WAL_BYTES` | No | `16777216` | Intended WAL size threshold for checkpointing. |
+| `DB_CHECKPOINT_MAX_WAL_BYTES` | No | `268435456` | Safety cap; checkpointing skips compaction above this size to avoid long writer stalls. |
+| `DB_VACUUM_INTERVAL_SECS` | No | `60` | Background MVCC vacuum loop interval. |
+| `DB_VACUUM_MIN_DEAD_ROWS` | No | `1000` | Minimum dead rows used to amortize vacuum/index rebuild cost. |
 | `DB_TLS_MODE` | No | `disabled` | `require` is parsed but rejected at validation time. |
 | `DB_TLS_ENABLED` | No | unset | Legacy boolean fallback for TLS mode parsing. True values also lead to rejection. |
 | `DB_TLS_CERT_PATH` | No | unset | Rejected if set because TLS transport is not implemented. |
@@ -64,6 +70,8 @@ When persistence is enabled through normal `db-node serve` startup, expect:
 - `DB_DATA_DIR/tables/<table>.pages`
 
 Back up the entire data directory together rather than copying individual files independently.
+
+Background maintenance rewrites `operations.log` during checkpointing and may rewrite `tables/*.pages` during vacuum. Both operations take coordinator locks and can temporarily delay writes.
 
 ## SQL Execution Shape
 

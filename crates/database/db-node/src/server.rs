@@ -1,7 +1,8 @@
 use std::path::Path;
+use std::time::Duration;
 
 use db_auth::Authenticator;
-use db_config::NodeConfig;
+use db_config::{MaintenanceConfig, NodeConfig};
 use db_coordinator::DatabaseCoordinator;
 use db_network::{DatabaseServer, ServerConfig};
 use tokio::sync::oneshot;
@@ -25,9 +26,17 @@ pub(crate) async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
         config.username.clone(),
         config.password.clone(),
     )?;
+    coordinator.rebuild_all_indexes()?;
+    let maintenance = config.maintenance.clone();
+    let maintenance_coordinator = coordinator.clone();
     let server = DatabaseServer::new(ServerConfig::from(config), auth, coordinator);
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let maintenance_task = if maintenance.enabled {
+        Some(tokio::spawn(run_maintenance_loop(maintenance_coordinator, maintenance)))
+    } else {
+        None
+    };
     let mut server_task = tokio::spawn(server.serve_until(shutdown_rx));
 
     tokio::select! {
@@ -42,5 +51,33 @@ pub(crate) async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    if let Some(task) = maintenance_task {
+        task.abort();
+        let _ = task.await;
+    }
+
     Ok(())
+}
+
+async fn run_maintenance_loop(coordinator: DatabaseCoordinator, config: MaintenanceConfig) {
+    let interval_secs = config.checkpoint_interval_secs.min(config.vacuum_interval_secs).max(1);
+    let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
+    loop {
+        interval.tick().await;
+        let coordinator = coordinator.clone();
+        let config = config.clone();
+        match tokio::task::spawn_blocking(move || {
+            coordinator.run_maintenance_once(
+                config.checkpoint_wal_bytes,
+                config.checkpoint_max_wal_bytes,
+                config.vacuum_min_dead_rows,
+            )
+        })
+        .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => eprintln!("maintenance error: {error}"),
+            Err(error) => eprintln!("maintenance task join error: {error}"),
+        }
+    }
 }

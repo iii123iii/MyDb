@@ -77,3 +77,26 @@ fn rollback_restores_rows_after_delete() {
         1
     );
 }
+
+#[test]
+fn vacuum_prunes_dead_versions_and_clears_rolled_back_deletes() {
+    let store = RowStore::new();
+    let table = users_table();
+    let transactions = TransactionManager::new();
+    store.create_table(&table).expect("create table");
+    store.insert(&table, vec![Value::Integer(1)]).expect("insert");
+
+    let deleter = transactions.begin().expect("begin delete");
+    assert_eq!(store.delete_all_txn(&table, deleter, Some(&transactions)).expect("delete"), 1);
+    let _ = transactions.rollback(deleter).expect("rollback delete");
+    let stats = store.vacuum_table(&table, &transactions).expect("vacuum rolled back delete");
+    assert_eq!(stats.cleared_rolled_back_deletes, 1);
+    assert_eq!(store.scan(&table).expect("scan").len(), 1);
+
+    let deleter = transactions.begin().expect("begin delete");
+    assert_eq!(store.delete_all_txn(&table, deleter, Some(&transactions)).expect("delete"), 1);
+    let _ = transactions.commit(deleter).expect("commit delete");
+    let stats = store.vacuum_table(&table, &transactions).expect("vacuum committed delete");
+    assert_eq!(stats.removed_versions, 1);
+    assert!(store.scan(&table).expect("scan").is_empty());
+}

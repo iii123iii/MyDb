@@ -169,6 +169,7 @@ dependencies = [
  "db-catalog",
  "db-client-core",
  "db-common",
+ "db-planner",
  "db-recovery",
  "db-replication",
  "db-rowstore",
@@ -247,6 +248,16 @@ name = "db-observability"
 version = "0.1.0"
 
 [[package]]
+name = "db-planner"
+version = "0.1.0"
+dependencies = [
+ "db-catalog",
+ "db-common",
+ "db-sql-parser",
+ "db-types",
+]
+
+[[package]]
 name = "db-protocol"
 version = "0.1.0"
 dependencies = [
@@ -306,6 +317,7 @@ dependencies = [
  "db-catalog",
  "db-common",
  "db-index",
+ "db-planner",
  "db-rowstore",
  "db-sql-parser",
  "db-txn",

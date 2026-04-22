@@ -6,6 +6,7 @@ pub(crate) const RECORD_DISTRIBUTED_TXN_STATE: u8 = 5;
 pub(crate) const ENTRY_ID_SIZE: usize = 16;
 
 pub type LogEntryId = [u8; ENTRY_ID_SIZE];
+pub type LogSequenceNumber = u64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageDelta {
@@ -38,4 +39,12 @@ pub struct DistributedTxnState {
     pub remote_nodes: Vec<u64>,
     pub remote_applied: Vec<u64>,
     pub completed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CheckpointStats {
+    pub checkpoint_lsn: LogSequenceNumber,
+    pub before_bytes: u64,
+    pub after_bytes: u64,
+    pub retained_distributed_states: usize,
 }

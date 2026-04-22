@@ -4,4 +4,4 @@ mod store;
 #[cfg(test)]
 mod tests;
 
-pub use store::RowStore;
+pub use store::{RowStore, VacuumStats};

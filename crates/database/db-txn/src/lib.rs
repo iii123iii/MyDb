@@ -61,6 +61,36 @@ impl TransactionManager {
         Ok(states.clone())
     }
 
+    pub fn active_transaction_count(&self) -> Result<usize> {
+        let states = self
+            .states
+            .lock()
+            .map_err(|_| DbError::invalid_state("transaction manager lock poisoned"))?;
+        Ok(states.values().filter(|state| matches!(state, TxnState::Active)).count())
+    }
+
+    pub fn oldest_active_txn_id(&self) -> Result<Option<TxnId>> {
+        let states = self
+            .states
+            .lock()
+            .map_err(|_| DbError::invalid_state("transaction manager lock poisoned"))?;
+        Ok(states
+            .iter()
+            .filter(|(_, state)| matches!(state, TxnState::Active))
+            .map(|(txn_id, _)| *txn_id)
+            .min())
+    }
+
+    pub fn compact_finished_states(&self) -> Result<usize> {
+        let mut states = self
+            .states
+            .lock()
+            .map_err(|_| DbError::invalid_state("transaction manager lock poisoned"))?;
+        let before = states.len();
+        states.retain(|_, state| matches!(state, TxnState::Active));
+        Ok(before - states.len())
+    }
+
     fn finish(&self, txn: Transaction, state: TxnState) -> Result<Transaction> {
         let mut states = self
             .states

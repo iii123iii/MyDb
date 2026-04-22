@@ -199,3 +199,44 @@ fn ambiguous_join_column_is_rejected() {
         .expect_err("ambiguous projection should fail");
     assert!(error.to_string().contains("ambiguous"));
 }
+
+#[test]
+fn create_index_supports_equality_range_and_mutations() {
+    let executor = SqlExecutor::new(Catalog::new(), RowStore::new());
+    executor
+        .execute(
+            parse_sql("CREATE TABLE users (id INT NOT NULL, age INT NOT NULL);").expect("parse"),
+        )
+        .expect("create");
+    executor
+        .execute(parse_sql("INSERT INTO users VALUES (1, 17), (2, 21), (3, 30);").expect("parse"))
+        .expect("insert");
+    executor
+        .execute(parse_sql("CREATE INDEX idx_users_age ON users (age);").expect("parse"))
+        .expect("create index");
+
+    let selected = executor
+        .execute(
+            parse_sql("SELECT id FROM users WHERE age >= 18 AND age < 30 ORDER BY id;")
+                .expect("parse"),
+        )
+        .expect("select");
+    assert_eq!(selected.rows.len(), 1);
+    assert_eq!(selected.rows[0].values, vec![Value::Integer(2)]);
+
+    executor
+        .execute(parse_sql("UPDATE users SET age = 19 WHERE id = 1;").expect("parse"))
+        .expect("update");
+    let selected = executor
+        .execute(parse_sql("SELECT id FROM users WHERE age = 19;").expect("parse"))
+        .expect("select updated");
+    assert_eq!(selected.rows[0].values, vec![Value::Integer(1)]);
+
+    executor
+        .execute(parse_sql("DELETE FROM users WHERE age = 19;").expect("parse"))
+        .expect("delete");
+    let selected = executor
+        .execute(parse_sql("SELECT id FROM users WHERE age = 19;").expect("parse"))
+        .expect("select deleted");
+    assert!(selected.rows.is_empty());
+}

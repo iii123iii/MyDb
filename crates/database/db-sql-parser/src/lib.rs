@@ -38,6 +38,11 @@ pub enum Statement {
         name: String,
         columns: Vec<ColumnSchema>,
     },
+    CreateIndex {
+        name: String,
+        table: String,
+        column: String,
+    },
     Insert {
         table: String,
         columns: Option<Vec<String>>,
@@ -148,6 +153,7 @@ impl Statement {
         matches!(
             self,
             Self::CreateTable { .. }
+                | Self::CreateIndex { .. }
                 | Self::Insert { .. }
                 | Self::InsertRows { .. }
                 | Self::Update { .. }
@@ -194,12 +200,54 @@ pub fn parse_execution_batch(sql: &str) -> Result<ExecutionBatch> {
 fn parse_statement(statement: AstStatement) -> Result<Statement> {
     match statement {
         AstStatement::CreateTable(create) => parse_create_table(create),
+        AstStatement::CreateIndex(create) => parse_create_index(create),
         AstStatement::Insert(insert) => parse_insert(insert),
         AstStatement::Query(query) => parse_select(*query),
         AstStatement::Update(update) => parse_update(update),
         AstStatement::Delete(delete) => parse_delete(delete),
         _ => Err(DbError::query("unsupported SQL statement for current engine slice")),
     }
+}
+
+fn parse_create_index(create: sqlparser::ast::CreateIndex) -> Result<Statement> {
+    if create.unique {
+        return Err(DbError::query("CREATE UNIQUE INDEX is not supported"));
+    }
+    if create.concurrently
+        || create.if_not_exists
+        || create.using.is_some()
+        || !create.include.is_empty()
+        || create.nulls_distinct.is_some()
+        || !create.with.is_empty()
+        || create.predicate.is_some()
+        || !create.index_options.is_empty()
+        || !create.alter_options.is_empty()
+    {
+        return Err(DbError::query("advanced CREATE INDEX options are not supported"));
+    }
+    let name = create
+        .name
+        .ok_or_else(|| DbError::query("CREATE INDEX requires an index name"))?
+        .to_string();
+    if create.columns.len() != 1 {
+        return Err(DbError::query("CREATE INDEX supports exactly one column"));
+    }
+    let column = &create.columns[0];
+    if column.operator_class.is_some()
+        || column.column.options.asc.is_some()
+        || column.column.options.nulls_first.is_some()
+        || column.column.with_fill.is_some()
+    {
+        return Err(DbError::query("CREATE INDEX column options are not supported"));
+    }
+    let AstExpr::Identifier(identifier) = &column.column.expr else {
+        return Err(DbError::query("CREATE INDEX supports only plain column names"));
+    };
+    Ok(Statement::CreateIndex {
+        name,
+        table: create.table_name.to_string(),
+        column: identifier.value.clone(),
+    })
 }
 
 fn parse_create_table(create: sqlparser::ast::CreateTable) -> Result<Statement> {
@@ -704,6 +752,23 @@ mod tests {
             }
             other => panic!("unexpected statement: {other:?}"),
         }
+    }
+
+    #[test]
+    fn parses_create_index() {
+        let statement = parse_sql("CREATE INDEX idx_users_name ON users (name);").expect("parse");
+        assert_eq!(
+            statement,
+            Statement::CreateIndex {
+                name: "idx_users_name".to_string(),
+                table: "users".to_string(),
+                column: "name".to_string(),
+            }
+        );
+
+        let error = parse_sql("CREATE UNIQUE INDEX idx_users_name ON users (name);")
+            .expect_err("unique unsupported");
+        assert!(error.to_string().contains("UNIQUE"));
     }
 
     #[test]

@@ -57,3 +57,26 @@ fn supports_password_hash_config() {
     });
     assert!(config.password_hash.is_some());
 }
+
+#[test]
+fn parses_maintenance_config_with_defaults_and_overrides() {
+    let defaults = NodeConfig::from_env_values(|_| None);
+    assert!(defaults.maintenance.enabled);
+    assert_eq!(defaults.maintenance.checkpoint_max_wal_bytes, 268_435_456);
+
+    let config = NodeConfig::from_env_values(|key| match key {
+        "DB_MAINTENANCE_ENABLED" => Some("false".to_string()),
+        "DB_CHECKPOINT_INTERVAL_SECS" => Some("5".to_string()),
+        "DB_CHECKPOINT_WAL_BYTES" => Some("1024".to_string()),
+        "DB_CHECKPOINT_MAX_WAL_BYTES" => Some("2048".to_string()),
+        "DB_VACUUM_INTERVAL_SECS" => Some("7".to_string()),
+        "DB_VACUUM_MIN_DEAD_ROWS" => Some("9".to_string()),
+        _ => None,
+    });
+    assert!(!config.maintenance.enabled);
+    assert_eq!(config.maintenance.checkpoint_interval_secs, 5);
+    assert_eq!(config.maintenance.checkpoint_wal_bytes, 1024);
+    assert_eq!(config.maintenance.checkpoint_max_wal_bytes, 2048);
+    assert_eq!(config.maintenance.vacuum_interval_secs, 7);
+    assert_eq!(config.maintenance.vacuum_min_dead_rows, 9);
+}

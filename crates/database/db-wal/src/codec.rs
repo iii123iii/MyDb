@@ -15,6 +15,8 @@ pub(crate) struct DecodedLog {
     committed: HashSet<LogEntryId>,
     page_order: Vec<(LogEntryId, String, u64)>,
     pages: HashMap<(LogEntryId, String, u64), PageDelta>,
+    before_seen: HashSet<(LogEntryId, String, u64)>,
+    after_seen: HashSet<(LogEntryId, String, u64)>,
     distributed_order: Vec<[u8; ENTRY_ID_SIZE]>,
     distributed_states: HashMap<[u8; ENTRY_ID_SIZE], DistributedTxnState>,
 }
@@ -30,7 +32,9 @@ impl DecodedLog {
     }
 
     pub(crate) fn page_recovery_plan(self) -> PageRecoveryPlan {
-        let Self { committed: committed_entries, page_order, pages, .. } = self;
+        let Self {
+            committed: committed_entries, page_order, pages, before_seen, after_seen, ..
+        } = self;
         let mut committed = Vec::new();
         let mut uncommitted = Vec::new();
         for key in page_order {
@@ -38,8 +42,10 @@ impl DecodedLog {
                 continue;
             };
             if committed_entries.contains(&delta.entry_id) {
-                committed.push(delta);
-            } else {
+                if after_seen.contains(&key) {
+                    committed.push(delta);
+                }
+            } else if before_seen.contains(&key) {
                 uncommitted.push(delta);
             }
         }
@@ -65,6 +71,8 @@ pub(crate) fn decode_log(bytes: &[u8]) -> Result<DecodedLog> {
     let mut committed = HashSet::new();
     let mut page_order = Vec::new();
     let mut pages = HashMap::new();
+    let mut before_seen = HashSet::new();
+    let mut after_seen = HashSet::new();
     let mut distributed_order = Vec::new();
     let mut distributed_states = HashMap::new();
     let mut offset = 0;
@@ -130,8 +138,10 @@ pub(crate) fn decode_log(bytes: &[u8]) -> Result<DecodedLog> {
                 let page = pages.get_mut(&key).expect("page delta inserted");
                 if record_kind == RECORD_PAGE_BEFORE {
                     page.before = page_image.bytes;
+                    before_seen.insert(key);
                 } else {
                     page.after = page_image.bytes;
+                    after_seen.insert(key);
                 }
             }
             RECORD_DISTRIBUTED_TXN_STATE => {
@@ -156,6 +166,8 @@ pub(crate) fn decode_log(bytes: &[u8]) -> Result<DecodedLog> {
         committed,
         page_order,
         pages,
+        before_seen,
+        after_seen,
         distributed_order,
         distributed_states,
     })

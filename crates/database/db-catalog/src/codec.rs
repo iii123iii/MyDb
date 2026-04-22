@@ -1,11 +1,64 @@
 use db_common::{DbError, Result};
 use db_types::{ColumnSchema, ColumnType};
 
-use crate::TableDefinition;
+use crate::{IndexDefinition, TableDefinition};
 
-pub(crate) fn encode_tables<'a>(
+const INDEX_SECTION_MAGIC: &[u8; 4] = b"IDX1";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CatalogSnapshot {
+    pub tables: Vec<TableDefinition>,
+    pub indexes: Vec<IndexDefinition>,
+}
+
+pub(crate) fn encode_catalog<'a>(
     tables: impl Iterator<Item = &'a TableDefinition>,
+    indexes: impl Iterator<Item = &'a IndexDefinition>,
 ) -> Result<Vec<u8>> {
+    let mut out = encode_tables(tables)?;
+    let indexes: Vec<_> = indexes.cloned().collect();
+    out.extend_from_slice(INDEX_SECTION_MAGIC);
+    out.extend_from_slice(
+        &u32::try_from(indexes.len())
+            .map_err(|_| DbError::invalid_input("too many indexes for catalog persistence"))?
+            .to_be_bytes(),
+    );
+    for index in indexes {
+        write_string(&mut out, &index.name)?;
+        write_string(&mut out, &index.table)?;
+        write_string(&mut out, &index.column)?;
+    }
+    Ok(out)
+}
+
+pub(crate) fn decode_catalog(bytes: &[u8]) -> Result<CatalogSnapshot> {
+    let (tables, mut offset) = decode_tables_with_offset(bytes)?;
+    if offset == bytes.len() {
+        return Ok(CatalogSnapshot { tables, indexes: Vec::new() });
+    }
+    if bytes.len() < offset + INDEX_SECTION_MAGIC.len() {
+        return Err(DbError::protocol("catalog metadata has trailing bytes"));
+    }
+    if &bytes[offset..offset + INDEX_SECTION_MAGIC.len()] != INDEX_SECTION_MAGIC {
+        return Err(DbError::protocol("catalog metadata has invalid index section"));
+    }
+    offset += INDEX_SECTION_MAGIC.len();
+    let index_count = read_u32(bytes, &mut offset)? as usize;
+    let mut indexes = Vec::with_capacity(index_count);
+    for _ in 0..index_count {
+        indexes.push(IndexDefinition {
+            name: read_string(bytes, &mut offset)?,
+            table: read_string(bytes, &mut offset)?,
+            column: read_string(bytes, &mut offset)?,
+        });
+    }
+    if offset != bytes.len() {
+        return Err(DbError::protocol("catalog metadata has trailing bytes"));
+    }
+    Ok(CatalogSnapshot { tables, indexes })
+}
+
+fn encode_tables<'a>(tables: impl Iterator<Item = &'a TableDefinition>) -> Result<Vec<u8>> {
     let tables: Vec<_> = tables.cloned().collect();
     let mut out = Vec::new();
     out.extend_from_slice(
@@ -29,9 +82,9 @@ pub(crate) fn encode_tables<'a>(
     Ok(out)
 }
 
-pub(crate) fn decode_tables(bytes: &[u8]) -> Result<Vec<TableDefinition>> {
+fn decode_tables_with_offset(bytes: &[u8]) -> Result<(Vec<TableDefinition>, usize)> {
     if bytes.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), 0));
     }
 
     let mut offset = 0;
@@ -49,10 +102,7 @@ pub(crate) fn decode_tables(bytes: &[u8]) -> Result<Vec<TableDefinition>> {
         }
         tables.push(TableDefinition { name, columns });
     }
-    if offset != bytes.len() {
-        return Err(DbError::protocol("catalog metadata has trailing bytes"));
-    }
-    Ok(tables)
+    Ok((tables, offset))
 }
 
 fn write_string(out: &mut Vec<u8>, value: &str) -> Result<()> {

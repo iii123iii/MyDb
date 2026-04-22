@@ -1,0 +1,15 @@
+[package]
+name = "db-planner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+db-catalog = { path = "../db-catalog" }
+db-common = { path = "../../shared/db-common" }
+db-sql-parser = { path = "../db-sql-parser" }
+db-types = { path = "../../shared/db-types" }
+
+[lints]
+workspace = true

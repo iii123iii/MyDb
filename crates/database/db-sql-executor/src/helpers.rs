@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 
 use db_catalog::TableDefinition;
 use db_common::{DbError, Result};
-use db_index::HashIndex;
+use db_index::BTreeIndex;
 use db_sql_parser::{
     AggregateExpr, AggregateFunction, ColumnRef, ComparisonOp, FilterExpr, OrderByExpr, Projection,
     SelectExpr,
@@ -412,31 +412,14 @@ fn source_label(column: &WorkingColumn) -> &str {
     column.table_alias.as_deref().unwrap_or(&column.table_name)
 }
 
-pub(crate) fn indexed_lookup_value<'a>(
-    definition: &TableDefinition,
-    filter: &'a FilterExpr,
-) -> Option<&'a Value> {
-    let indexed_column = definition.columns.first()?.name.as_str();
-    match filter {
-        FilterExpr::Comparison { column, op: ComparisonOp::Eq, value }
-            if column.table.is_none() && column.column.eq_ignore_ascii_case(indexed_column) =>
-        {
-            Some(value)
-        }
-        FilterExpr::And(left, right) => indexed_lookup_value(definition, left)
-            .or_else(|| indexed_lookup_value(definition, right)),
-        _ => None,
-    }
-}
-
-pub(crate) fn rebuild_index(index: &HashIndex, rows: Vec<(u64, Row)>) -> Result<()> {
-    index.clear()?;
-    for (row_id, row) in rows {
-        if let Some(primary_value) = row.values.first() {
-            index.insert(primary_value, row_id)?;
-        }
-    }
-    Ok(())
+pub(crate) fn rebuild_index(
+    index: &BTreeIndex,
+    rows: Vec<(u64, Row)>,
+    column_index: usize,
+) -> Result<()> {
+    index.rebuild(rows.into_iter().filter_map(|(row_id, row)| {
+        row.values.get(column_index).cloned().map(|value| (value, row_id))
+    }))
 }
 
 pub(crate) fn row_matches_single_table(

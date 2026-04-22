@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::fs::{File, OpenOptions, create_dir_all};
+use std::fs::{self, File, OpenOptions, create_dir_all};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -8,8 +8,9 @@ use db_common::{DbError, Result, next_identifier};
 
 use crate::codec::{decode_log, encode_distributed_txn_state};
 use crate::record::{
-    DistributedTxnState, ENTRY_ID_SIZE, LogEntryId, PageRecoveryPlan, RECORD_COMMIT,
-    RECORD_DISTRIBUTED_TXN_STATE, RECORD_PAGE_AFTER, RECORD_PAGE_BEFORE, RECORD_PREPARE,
+    CheckpointStats, DistributedTxnState, ENTRY_ID_SIZE, LogEntryId, LogSequenceNumber,
+    PageRecoveryPlan, RECORD_COMMIT, RECORD_DISTRIBUTED_TXN_STATE, RECORD_PAGE_AFTER,
+    RECORD_PAGE_BEFORE, RECORD_PREPARE,
 };
 
 #[derive(Debug, Clone)]
@@ -135,6 +136,57 @@ impl OperationLog {
 
     pub fn load_distributed_txn_states(&self) -> Result<Vec<DistributedTxnState>> {
         Ok(read_log(self.path.as_path())?.distributed_txn_states())
+    }
+
+    pub fn current_lsn(&self) -> Result<LogSequenceNumber> {
+        self.len_bytes()
+    }
+
+    pub fn len_bytes(&self) -> Result<u64> {
+        Ok(fs::metadata(self.path.as_path())?.len())
+    }
+
+    pub fn checkpoint(&self) -> Result<CheckpointStats> {
+        let _guard = self
+            .write_lock
+            .lock()
+            .map_err(|_| DbError::invalid_state("operation log lock poisoned"))?;
+        let before_bytes = self.len_bytes()?;
+        let retained = read_log(self.path.as_path())?.distributed_txn_states();
+        let tmp_path = self.path.with_extension("log.checkpoint.tmp");
+        {
+            let mut file =
+                OpenOptions::new().create(true).write(true).truncate(true).open(&tmp_path)?;
+            for state in &retained {
+                let payload = encode_distributed_txn_state(state)?;
+                let length = u32::try_from(payload.len()).map_err(|_| {
+                    DbError::invalid_input("distributed transaction state too large")
+                })?;
+                file.write_all(&[RECORD_DISTRIBUTED_TXN_STATE])?;
+                file.write_all(&length.to_be_bytes())?;
+                file.write_all(&payload)?;
+            }
+            file.flush()?;
+            file.sync_data()?;
+        }
+        fs::rename(&tmp_path, self.path.as_path())?;
+        if let Some(parent) = self.path.parent()
+            && let Ok(dir) = OpenOptions::new().read(true).open(parent)
+        {
+            let _ = dir.sync_data();
+        }
+        let after_bytes = self.len_bytes()?;
+        *self
+            .committed_entries
+            .lock()
+            .map_err(|_| DbError::invalid_state("operation log committed cache lock poisoned"))? =
+            read_log(self.path.as_path())?.committed_entries();
+        Ok(CheckpointStats {
+            checkpoint_lsn: before_bytes,
+            before_bytes,
+            after_bytes,
+            retained_distributed_states: retained.len(),
+        })
     }
 
     pub fn has_committed_entry(&self, entry_id: LogEntryId) -> Result<bool> {

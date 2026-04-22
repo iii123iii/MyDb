@@ -47,7 +47,9 @@ Recovery behavior:
 - The coordinator opens the catalog and page-backed row store from disk.
 - If the row store is persistent, existing page files are treated as the source of table data.
 - The WAL loader tolerates a torn tail and returns only committed statements.
-- The recovery crate is currently a thin wrapper around WAL statement loading.
+- Page recovery applies committed page after-images and uncommitted before-images.
+- WAL checkpointing compacts `operations.log` after page files are durable, preserving latest distributed transaction state records.
+- Checkpointing takes an exclusive coordinator maintenance lock, so writers can see latency spikes during WAL compaction.
 
 ## Query Path
 
@@ -55,11 +57,23 @@ SQL handling flows through these stages:
 
 1. `db-sql-parser` parses SQL text into engine-owned script and statement structures.
 2. `db-coordinator` validates request shape, executes each statement in order, routes cluster-safe statements, and persists mutating SQL through `db-wal`.
-3. `db-sql-executor` starts a transaction and dispatches executable statements.
-4. `db-catalog` resolves table metadata.
-5. `db-rowstore` reads or writes versioned rows.
-6. `db-index` accelerates equality lookups on the first column when an index exists.
-7. `db-txn` and `db-mvcc` provide transaction ids and row visibility rules.
+3. `db-planner` turns statements into physical plans with full-scan, empty-scan, equality-index, range-index, and simple join access paths.
+4. `db-sql-executor` starts a transaction and executes the physical plan.
+5. `db-catalog` resolves table and index metadata.
+6. `db-rowstore` reads or writes versioned rows.
+7. `db-index` provides in-memory B-tree indexes for equality and range lookups.
+8. `db-txn` and `db-mvcc` provide transaction ids and row visibility rules.
+
+Index metadata is persisted in `catalog.meta`, but index contents are in memory. On startup, after page recovery and catalog reconciliation, the coordinator rebuilds all cataloged indexes from visible rowstore data before accepting queries.
+
+## Maintenance
+
+`db-node serve` starts a background maintenance loop when `DB_MAINTENANCE_ENABLED=true`.
+
+- Checkpointing skips WAL compaction if `operations.log` exceeds `DB_CHECKPOINT_MAX_WAL_BYTES`, avoiding a multi-GB in-memory decode under the writer lock.
+- Vacuum removes MVCC versions from rolled-back inserts, clears rolled-back deletes, and prunes committed-deleted versions no active transaction can see.
+- On-disk vacuum rewrites table files and rebuilds table indexes because row ids are positional.
+- Vacuum remains `O(N)` for table rewrite plus index rebuild. `DB_VACUUM_MIN_DEAD_ROWS` should be kept high enough to amortize this cost.
 
 ## Crate Status
 
@@ -71,6 +85,7 @@ Core crates actively used by the runnable path:
 - `db-network`
 - `db-coordinator`
 - `db-sql-parser`
+- `db-planner`
 - `db-sql-executor`
 - `db-catalog`
 - `db-rowstore`

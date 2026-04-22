@@ -115,6 +115,63 @@ impl PageStore {
         Ok(records)
     }
 
+    pub fn for_each_record<F>(&self, mut visit: F) -> Result<()>
+    where
+        F: FnMut(Vec<u8>) -> Result<()>,
+    {
+        let mut file = self.open_file()?;
+        let file_len = file.metadata()?.len() as usize;
+        if !file_len.is_multiple_of(PAGE_SIZE) {
+            return Err(DbError::protocol("page file has a non-page-aligned tail"));
+        }
+        let page_count = file_len / PAGE_SIZE;
+        for page_id in 0..page_count {
+            let page = self.read_page_internal(&mut file, page_id as u64)?;
+            if let Some(layout) = slotted_layout(&page.bytes)? {
+                for slot_index in 0..layout.slot_count {
+                    let slot_offset = 16 + slot_index * SLOT_SIZE;
+                    let record_offset =
+                        u16::from_be_bytes([page.bytes[slot_offset], page.bytes[slot_offset + 1]])
+                            as usize;
+                    let record_len = u16::from_be_bytes([
+                        page.bytes[slot_offset + 2],
+                        page.bytes[slot_offset + 3],
+                    ]) as usize;
+                    if record_len == 0 {
+                        continue;
+                    }
+                    let end = record_offset + record_len;
+                    if end > PAGE_SIZE {
+                        return Err(DbError::protocol("slotted page record exceeds page size"));
+                    }
+                    visit(page.bytes[record_offset..end].to_vec())?;
+                }
+                continue;
+            }
+
+            let used = used_bytes(&page.bytes)?;
+            let mut offset = 0;
+            while offset < used {
+                let len = u32::from_be_bytes([
+                    page.bytes[offset],
+                    page.bytes[offset + 1],
+                    page.bytes[offset + 2],
+                    page.bytes[offset + 3],
+                ]) as usize;
+                offset += 4;
+                let end = offset
+                    .checked_add(len)
+                    .ok_or_else(|| DbError::protocol("page record offset overflow"))?;
+                if end > used {
+                    return Err(DbError::protocol("page record exceeds used page bytes"));
+                }
+                visit(page.bytes[offset..end].to_vec())?;
+                offset = end;
+            }
+        }
+        Ok(())
+    }
+
     pub fn truncate(&self) -> Result<()> {
         let file = self.open_file()?;
         file.set_len(0)?;

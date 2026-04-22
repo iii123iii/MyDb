@@ -14,6 +14,17 @@ pub struct NodeConfig {
     pub password_hash: Option<String>,
     pub data_dir: String,
     pub tls: TlsConfig,
+    pub maintenance: MaintenanceConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaintenanceConfig {
+    pub enabled: bool,
+    pub checkpoint_interval_secs: u64,
+    pub checkpoint_wal_bytes: u64,
+    pub checkpoint_max_wal_bytes: u64,
+    pub vacuum_interval_secs: u64,
+    pub vacuum_min_dead_rows: usize,
 }
 
 impl NodeConfig {
@@ -37,6 +48,17 @@ impl NodeConfig {
                 mode: TlsMode::from_env_values(get("DB_TLS_MODE"), get("DB_TLS_ENABLED")),
                 cert_path: get("DB_TLS_CERT_PATH"),
                 key_path: get("DB_TLS_KEY_PATH"),
+            },
+            maintenance: MaintenanceConfig {
+                enabled: parse_bool(get("DB_MAINTENANCE_ENABLED")).unwrap_or(true),
+                checkpoint_interval_secs: parse_u64(get("DB_CHECKPOINT_INTERVAL_SECS"), 60),
+                checkpoint_wal_bytes: parse_u64(get("DB_CHECKPOINT_WAL_BYTES"), 16_777_216),
+                checkpoint_max_wal_bytes: parse_u64(
+                    get("DB_CHECKPOINT_MAX_WAL_BYTES"),
+                    268_435_456,
+                ),
+                vacuum_interval_secs: parse_u64(get("DB_VACUUM_INTERVAL_SECS"), 60),
+                vacuum_min_dead_rows: parse_usize(get("DB_VACUUM_MIN_DEAD_ROWS"), 1000),
             },
         }
     }
@@ -105,8 +127,25 @@ impl std::fmt::Debug for NodeConfig {
             .field("tls_mode", &self.tls.mode)
             .field("tls_cert_path", &self.tls.cert_path)
             .field("tls_key_path", &self.tls.key_path.as_ref().map(|_| "<redacted>"))
+            .field("maintenance", &self.maintenance)
             .finish()
     }
+}
+
+fn parse_bool(value: Option<String>) -> Option<bool> {
+    match value?.to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_u64(value: Option<String>, default: u64) -> u64 {
+    value.and_then(|value| value.parse().ok()).unwrap_or(default)
+}
+
+fn parse_usize(value: Option<String>, default: usize) -> usize {
+    value.and_then(|value| value.parse().ok()).unwrap_or(default)
 }
 
 fn parse_cluster_nodes(raw: &str) -> Result<HashMap<u64, String>> {
