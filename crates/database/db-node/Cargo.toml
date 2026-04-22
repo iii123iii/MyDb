@@ -1,0 +1,18 @@
+[package]
+name = "db-node"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+db-auth = { path = "../db-auth" }
+db-client-rust = { path = "../../../sdks/rust/db-client-rust" }
+db-config = { path = "../db-config" }
+db-coordinator = { path = "../db-coordinator" }
+db-network = { path = "../db-network" }
+db-observability = { path = "../db-observability" }
+tokio.workspace = true
+
+[lints]
+workspace = true

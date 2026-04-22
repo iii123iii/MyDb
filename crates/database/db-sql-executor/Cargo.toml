@@ -1,0 +1,18 @@
+[package]
+name = "db-sql-executor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+db-catalog = { path = "../db-catalog" }
+db-common = { path = "../../shared/db-common" }
+db-index = { path = "../db-index" }
+db-rowstore = { path = "../db-rowstore" }
+db-sql-parser = { path = "../db-sql-parser" }
+db-txn = { path = "../db-txn" }
+db-types = { path = "../../shared/db-types" }
+
+[lints]
+workspace = true

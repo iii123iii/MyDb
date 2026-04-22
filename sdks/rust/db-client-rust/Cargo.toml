@@ -1,0 +1,11 @@
+[package]
+name = "db-client-rust"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+db-client-core = { path = "../db-client-core" }
+db-common = { path = "../../../crates/shared/db-common" }
+db-types = { path = "../../../crates/shared/db-types" }

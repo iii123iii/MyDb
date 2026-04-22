@@ -1,0 +1,19 @@
+[package]
+name = "db-network"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+db-auth = { path = "../db-auth" }
+db-common = { path = "../../shared/db-common" }
+db-coordinator = { path = "../db-coordinator" }
+db-config = { path = "../db-config" }
+db-protocol = { path = "../../shared/db-protocol" }
+db-protocol-codec = { path = "../../shared/db-protocol-codec" }
+db-types = { path = "../../shared/db-types" }
+rustls = "0.23"
+rustls-pemfile = "2.2"
+tokio.workspace = true
+tokio-rustls = "0.26"

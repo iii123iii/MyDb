@@ -1,0 +1,13 @@
+[package]
+name = "db-mvcc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+db-common = { path = "../../shared/db-common" }
+db-types = { path = "../../shared/db-types" }
+
+[lints]
+workspace = true

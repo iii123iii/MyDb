@@ -1,0 +1,17 @@
+services:
+  db-node:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: db-node:local
+    network_mode: host
+    environment:
+      DB_BIND_ADDR: 127.0.0.1:4400
+      DB_SERVER_NAME: db-node
+      DB_USERNAME: app
+      DB_PASSWORD: change-me
+      DB_DATA_DIR: /var/lib/db-node
+      DB_TLS_MODE: disabled
+    volumes:
+      - ./data:/var/lib/db-node
+    restart: unless-stopped

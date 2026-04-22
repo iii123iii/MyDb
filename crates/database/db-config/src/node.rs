@@ -1,0 +1,128 @@
+use std::collections::HashMap;
+
+use db_common::{DbError, Result};
+
+use crate::{TlsConfig, TlsMode};
+
+#[derive(Clone)]
+pub struct NodeConfig {
+    pub node_id: u64,
+    pub bind_addr: String,
+    pub server_name: String,
+    pub username: String,
+    pub password: String,
+    pub password_hash: Option<String>,
+    pub data_dir: String,
+    pub tls: TlsConfig,
+}
+
+impl NodeConfig {
+    pub fn from_env() -> Self {
+        Self::from_env_values(|key| std::env::var(key).ok())
+    }
+
+    pub fn from_env_values<F>(mut get: F) -> Self
+    where
+        F: FnMut(&str) -> Option<String>,
+    {
+        Self {
+            bind_addr: get("DB_BIND_ADDR").unwrap_or_else(|| "127.0.0.1:4400".to_string()),
+            node_id: get("DB_NODE_ID").and_then(|value| value.parse().ok()).unwrap_or(1),
+            server_name: get("DB_SERVER_NAME").unwrap_or_else(|| "db-node".to_string()),
+            username: get("DB_USERNAME").unwrap_or_else(|| "admin".to_string()),
+            password: get("DB_PASSWORD").unwrap_or_else(|| "admin".to_string()),
+            password_hash: get("DB_PASSWORD_HASH"),
+            data_dir: get("DB_DATA_DIR").unwrap_or_else(|| "./data".to_string()),
+            tls: TlsConfig {
+                mode: TlsMode::from_env_values(get("DB_TLS_MODE"), get("DB_TLS_ENABLED")),
+                cert_path: get("DB_TLS_CERT_PATH"),
+                key_path: get("DB_TLS_KEY_PATH"),
+            },
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        let public_bind =
+            !self.bind_addr.starts_with("127.0.0.1:") && !self.bind_addr.starts_with("localhost:");
+        if self.tls.mode == TlsMode::Require
+            && (self.tls.cert_path.is_none() || self.tls.key_path.is_none())
+        {
+            return Err(DbError::invalid_input(
+                "TLS requires both DB_TLS_CERT_PATH and DB_TLS_KEY_PATH",
+            ));
+        }
+        if self.tls.mode == TlsMode::Disabled
+            && (self.tls.cert_path.is_some() || self.tls.key_path.is_some())
+        {
+            return Err(DbError::invalid_input(
+                "TLS certificate paths require DB_TLS_MODE=require",
+            ));
+        }
+        if public_bind && self.tls.mode != TlsMode::Require {
+            return Err(DbError::invalid_input("public bind requires TLS"));
+        }
+        if self.username == "admin"
+            && self.password_hash.is_none()
+            && self.password == "admin"
+            && self.bind_addr != "127.0.0.1:4400"
+        {
+            return Err(DbError::invalid_input(
+                "non-default local deployments should not use default credentials",
+            ));
+        }
+        if self.password_hash.is_some()
+            && self.password == "admin"
+            && self.bind_addr == "127.0.0.1:4400"
+        {
+            return Ok(());
+        }
+        Ok(())
+    }
+
+    pub fn cluster_nodes(&self) -> Result<HashMap<u64, String>> {
+        let raw = std::env::var("DB_CLUSTER_NODES").unwrap_or_default();
+        parse_cluster_nodes(&raw)
+    }
+
+    pub fn tls_status(&self) -> &'static str {
+        match self.tls.mode {
+            TlsMode::Disabled => "disabled",
+            TlsMode::Require => "enabled",
+        }
+    }
+}
+
+impl std::fmt::Debug for NodeConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NodeConfig")
+            .field("bind_addr", &self.bind_addr)
+            .field("node_id", &self.node_id)
+            .field("server_name", &self.server_name)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("password_hash", &self.password_hash.as_ref().map(|_| "<redacted>"))
+            .field("data_dir", &self.data_dir)
+            .field("tls_mode", &self.tls.mode)
+            .field("tls_cert_path", &self.tls.cert_path)
+            .field("tls_key_path", &self.tls.key_path.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+fn parse_cluster_nodes(raw: &str) -> Result<HashMap<u64, String>> {
+    let mut nodes = HashMap::new();
+    if raw.trim().is_empty() {
+        return Ok(nodes);
+    }
+    for entry in raw.split(',').map(str::trim).filter(|entry| !entry.is_empty()) {
+        let (id, addr) = entry.split_once('=').ok_or_else(|| {
+            DbError::invalid_input("DB_CLUSTER_NODES entries must use id=addr format")
+        })?;
+        let id = id
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| DbError::invalid_input(format!("invalid cluster node id '{id}'")))?;
+        nodes.insert(id, addr.trim().to_string());
+    }
+    Ok(nodes)
+}

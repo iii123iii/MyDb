@@ -1,0 +1,23 @@
+[package]
+name = "db-integration-tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+db-auth = { path = "../db-auth" }
+db-client-rust = { path = "../../../sdks/rust/db-client-rust" }
+db-common = { path = "../../shared/db-common" }
+db-coordinator = { path = "../db-coordinator" }
+db-config = { path = "../db-config" }
+db-network = { path = "../db-network" }
+db-sharding = { path = "../db-sharding" }
+db-types = { path = "../../shared/db-types" }
+tokio.workspace = true
+
+[dev-dependencies]
+rcgen = "0.13"
+
+[lints]
+workspace = true

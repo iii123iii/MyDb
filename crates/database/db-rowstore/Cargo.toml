@@ -1,0 +1,17 @@
+[package]
+name = "db-rowstore"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+db-buffer = { path = "../db-buffer" }
+db-catalog = { path = "../db-catalog" }
+db-common = { path = "../../shared/db-common" }
+db-mvcc = { path = "../db-mvcc" }
+db-txn = { path = "../db-txn" }
+db-types = { path = "../../shared/db-types" }
+
+[lints]
+workspace = true

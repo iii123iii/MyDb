@@ -1,0 +1,24 @@
+[package]
+name = "db-coordinator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+db-buffer = { path = "../db-buffer" }
+db-catalog = { path = "../db-catalog" }
+db-client-core = { path = "../../../sdks/rust/db-client-core" }
+db-common = { path = "../../shared/db-common" }
+db-replication = { path = "../db-replication" }
+db-recovery = { path = "../db-recovery" }
+db-rowstore = { path = "../db-rowstore" }
+db-sharding = { path = "../db-sharding" }
+db-sql-executor = { path = "../db-sql-executor" }
+db-sql-parser = { path = "../db-sql-parser" }
+db-types = { path = "../../shared/db-types" }
+db-wal = { path = "../db-wal" }
+tokio.workspace = true
+
+[lints]
+workspace = true

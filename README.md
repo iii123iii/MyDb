@@ -1,0 +1,175 @@
+# Rust Database Workspace
+
+This workspace contains a small Rust database engine and client stack. The main runnable binary today is `db-node`, which starts a TCP server or an interactive SQL shell.
+
+The implementation currently supports:
+
+- A custom TCP protocol with hello, auth, ping, and SQL execution frames.
+- Username/password authentication with optional PBKDF2 password hashes.
+- `CREATE TABLE`, `INSERT`, `SELECT`, `UPDATE`, and `DELETE`.
+- Persistent catalog, page-backed table storage, and a write-ahead operation log.
+- A built-in shell for interactive or one-shot SQL execution.
+- TLS client/server transport.
+- Cluster-aware shard routing and remote shard execution.
+
+The implementation currently does not support:
+
+- Full PostgreSQL-class SQL or planner behavior.
+- Full distributed transactions or fan-out result merging for every SQL form.
+- Production-grade replication and replicated catalog consensus.
+
+## Workspace Layout
+
+- `crates/database/db-node`: runnable server and shell binary.
+- `crates/database/db-network`: TCP server and protocol handling.
+- `crates/database/db-coordinator`: SQL orchestration, recovery, and persistence wiring.
+- `crates/database/db-sql-parser`: supported SQL parsing.
+- `crates/database/db-sql-executor`: statement execution.
+- `crates/database/db-rowstore`: in-memory and page-backed row storage with MVCC metadata.
+- `crates/database/db-catalog`: table metadata persistence.
+- `crates/database/db-wal`: write-ahead operation log.
+- `crates/database/db-auth`: username/password authentication.
+- `crates/shared`: shared Rust crates such as protocol, common types, and codecs.
+- `sdks/rust/db-client-core` and `sdks/rust/db-client-rust`: Rust client API.
+- `sdks/python/db-client-python`: Python client package.
+- `crates/database/db-integration-tests`: end-to-end network tests.
+
+More detail: `docs/architecture.md`
+
+## Requirements
+
+Required:
+
+- Rust toolchain with Cargo.
+- A writable data directory if you want persistence.
+
+Optional:
+
+- Docker, only if you want container packaging.
+- A process supervisor such as `systemd`, `nohup`, Task Scheduler, or NSSM.
+
+## Local Development
+
+Build the workspace:
+
+```bash
+cargo build
+```
+
+Run the server with defaults:
+
+```bash
+cargo run -p db-node -- serve
+```
+
+Defaults:
+
+- `DB_BIND_ADDR=127.0.0.1:4400`
+- `DB_SERVER_NAME=db-node`
+- `DB_USERNAME=admin`
+- `DB_PASSWORD=admin`
+- `DB_PASSWORD_HASH` optional PBKDF2 hash in the format `pbkdf2_sha256$iterations$salt_b64$hash_b64`
+- `DB_DATA_DIR=./data`
+- `DB_TLS_MODE=disabled`
+- `DB_NODE_ID=1`
+- `DB_CLUSTER_NODES=` optional `id=host:port,...`
+
+Open the shell against the local server:
+
+```bash
+cargo run -p db-node -- shell
+```
+
+Run one statement without entering the interactive shell:
+
+```bash
+cargo run -p db-node -- shell --execute "SELECT * FROM users;"
+```
+
+Use custom credentials and storage:
+
+```bash
+DB_USERNAME=app DB_PASSWORD=secret DB_DATA_DIR=./var/db cargo run -p db-node -- serve
+```
+
+On PowerShell:
+
+```powershell
+$env:DB_USERNAME = "app"
+$env:DB_PASSWORD = "secret"
+$env:DB_DATA_DIR = ".\var\db"
+cargo run -p db-node -- serve
+```
+
+## Shell Usage
+
+Start interactive mode:
+
+```bash
+db-node shell
+```
+
+Supported shell commands:
+
+- `\\q`, `quit`, `exit`: leave the shell.
+- `\\help`: print help.
+- SQL ending with `;`: execute one statement.
+
+Useful flags:
+
+- `--addr HOST:PORT`
+- `--username USER`
+- `--password PASS`
+- `--execute SQL`
+- `--tls-mode disabled|require`
+- `--tls-ca-cert-path PATH`
+- `--tls-server-name NAME`
+
+`--tls-mode require` enables TLS when the server is configured with cert/key paths.
+
+## Supported SQL Slice
+
+Supported:
+
+- `CREATE TABLE name (...);`
+- `INSERT INTO table VALUES (...);`
+- `INSERT INTO table (col1, col2) VALUES (...);`
+- `SELECT * FROM table;`
+- `SELECT col1, col2 FROM table WHERE ... LIMIT ...;`
+- `SELECT ... ORDER BY ... OFFSET ... LIMIT ...;`
+- `SELECT COUNT(*), SUM(...), MIN(...), MAX(...);`
+- simple `INNER JOIN ... ON ...`
+- `UPDATE table SET col = value WHERE ...;`
+- `DELETE FROM table WHERE ...;`
+
+Current parser/executor limits:
+
+- Exactly one SQL statement per request.
+- Joins are intentionally limited to simple inner joins.
+- `INSERT` supports exactly one `VALUES` row.
+- `DELETE ORDER BY/LIMIT` is not supported.
+- Distributed AVG merge is not supported for fan-out reads.
+
+## Configuration
+
+See `docs/configuration.md` for required, optional, and currently ineffective settings.
+
+## Deployment
+
+See:
+
+- `docs/deployment.md` for Linux and Windows server guidance.
+- `Dockerfile` for container packaging.
+- `docker-compose.example.yml` for a Linux host-network example.
+
+Important deployment constraint:
+
+- This build only accepts localhost binds. It is suitable for local development, CI, or host-local service usage, but not for public or cross-host access yet.
+
+## Validation
+
+The workspace includes unit tests and end-to-end integration tests. A typical focused validation command is:
+
+```bash
+cargo test -p db-node -p db-config -p db-integration-tests
+```
