@@ -29,6 +29,7 @@ pub(crate) fn normalize_insert_values(
     values: Vec<Value>,
 ) -> Result<Vec<Value>> {
     let Some(columns) = columns else {
+        validate_row_values(definition, &values)?;
         return Ok(values);
     };
     if columns.len() != values.len() {
@@ -43,11 +44,7 @@ pub(crate) fn normalize_insert_values(
             .ok_or_else(|| DbError::invalid_input(format!("unknown insert column '{column}'")))?;
         mapped[index] = value;
     }
-    for (index, column) in definition.columns.iter().enumerate() {
-        if !column.nullable && matches!(mapped[index], Value::Null) {
-            return Err(DbError::invalid_input(format!("column '{}' cannot be null", column.name)));
-        }
-    }
+    validate_row_values(definition, &mapped)?;
     Ok(mapped)
 }
 
@@ -301,6 +298,7 @@ pub(crate) fn apply_assignments(
             .ok_or_else(|| DbError::invalid_input(format!("unknown update column '{column}'")))?;
         row.values[index] = value.clone();
     }
+    validate_row_values(definition, &row.values)?;
     Ok(row)
 }
 
@@ -426,7 +424,7 @@ pub(crate) fn row_matches_single_table(
     definition: &TableDefinition,
     row: &Row,
     filter: &FilterExpr,
-) -> bool {
+) -> Result<bool> {
     let columns = definition
         .columns
         .iter()
@@ -440,21 +438,75 @@ pub(crate) fn row_matches_single_table(
     row_matches(&columns, row, filter)
 }
 
-pub(crate) fn row_matches(columns: &[WorkingColumn], row: &Row, filter: &FilterExpr) -> bool {
+pub(crate) fn row_matches(
+    columns: &[WorkingColumn],
+    row: &Row,
+    filter: &FilterExpr,
+) -> Result<bool> {
     match filter {
         FilterExpr::Comparison { column, op, value } => {
-            resolve_column_index(columns, column, "filter")
-                .ok()
-                .and_then(|index| row.values.get(index))
-                .is_some_and(|candidate| compare_values(candidate, value, *op))
+            let index = resolve_column_index(columns, column, "filter")?;
+            Ok(row.values.get(index).is_some_and(|candidate| compare_values(candidate, value, *op)))
         }
         FilterExpr::And(left, right) => {
-            row_matches(columns, row, left) && row_matches(columns, row, right)
+            Ok(row_matches(columns, row, left)? && row_matches(columns, row, right)?)
         }
         FilterExpr::Or(left, right) => {
-            row_matches(columns, row, left) || row_matches(columns, row, right)
+            Ok(row_matches(columns, row, left)? || row_matches(columns, row, right)?)
         }
     }
+}
+
+fn validate_row_values(definition: &TableDefinition, values: &[Value]) -> Result<()> {
+    if values.len() != definition.columns.len() {
+        return Err(DbError::invalid_input(format!(
+            "table '{}' expects {} values but received {}",
+            definition.name,
+            definition.columns.len(),
+            values.len()
+        )));
+    }
+
+    for (column, value) in definition.columns.iter().zip(values.iter()) {
+        if matches!(value, Value::Null) {
+            if !column.nullable {
+                return Err(DbError::invalid_input(format!(
+                    "column '{}' cannot be null",
+                    column.name
+                )));
+            }
+            continue;
+        }
+
+        if !value_matches_column_type(value, column.column_type) {
+            return Err(DbError::invalid_input(format!(
+                "column '{}' expects {:?} but received {:?}",
+                column.name, column.column_type, value
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+fn value_matches_column_type(value: &Value, column_type: ColumnType) -> bool {
+    matches!(
+        (column_type, value),
+        (ColumnType::SmallInt, Value::SmallInt(_))
+            | (ColumnType::Integer, Value::SmallInt(_) | Value::Integer(_))
+            | (ColumnType::BigInt, Value::SmallInt(_) | Value::Integer(_) | Value::BigInt(_))
+            | (ColumnType::Real, Value::Real(_))
+            | (ColumnType::Double, Value::Real(_) | Value::Double(_))
+            | (ColumnType::Numeric, Value::Numeric(_))
+            | (ColumnType::Boolean, Value::Boolean(_))
+            | (ColumnType::Text, Value::Text(_))
+            | (ColumnType::Date, Value::Date(_) | Value::Text(_))
+            | (ColumnType::Timestamp, Value::Timestamp(_) | Value::Text(_))
+            | (ColumnType::Binary, Value::Binary(_))
+            | (ColumnType::Json, Value::Json(_) | Value::Text(_))
+            | (ColumnType::Uuid, Value::Uuid(_) | Value::Text(_))
+            | (ColumnType::Null, Value::Null)
+    )
 }
 
 pub(crate) fn compare_values(left: &Value, right: &Value, op: ComparisonOp) -> bool {

@@ -1,0 +1,18 @@
+#!/bin/sh
+set -e
+
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+
+if [ "$1" = "purge" ]; then
+    rm -rf /etc/mydb /var/lib/mydb /var/log/mydb /run/mydb
+    if id mydb >/dev/null 2>&1; then
+        deluser mydb >/dev/null 2>&1 || true
+    fi
+    if getent group mydb >/dev/null 2>&1; then
+        delgroup mydb >/dev/null 2>&1 || true
+    fi
+fi
+
+exit 0

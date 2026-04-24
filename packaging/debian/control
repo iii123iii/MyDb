@@ -1,0 +1,10 @@
+Package: mydb
+Version: @VERSION@
+Section: database
+Priority: optional
+Architecture: @ARCH@
+Maintainer: OpenCode <maintainer@example.com>
+Depends: adduser, libc6, systemd
+Description: Local Rust database server and shell
+ mydb is a small Rust database engine with a TCP server, interactive shell,
+ page-backed storage, WAL recovery, query planning, and in-memory indexes.

@@ -28,7 +28,7 @@ pub enum PhysicalPlan {
         rows: Vec<Vec<Value>>,
     },
     Select {
-        source: PlannedSource,
+        source: Box<PlannedSource>,
         projection: Projection,
         filter: Option<FilterExpr>,
         order_by: Vec<OrderByExpr>,
@@ -65,6 +65,7 @@ pub enum PlannedSource {
         inner: PlannedTable,
         inner_index: String,
         on: JoinCondition,
+        inner_first: bool,
     },
 }
 
@@ -124,7 +125,14 @@ impl QueryPlanner {
             }
             Statement::Select { source, projection, filter, order_by, limit, offset } => {
                 let source = self.plan_source(*source, filter.as_ref())?;
-                PhysicalPlan::Select { source, projection, filter, order_by, limit, offset }
+                PhysicalPlan::Select {
+                    source: Box::new(source),
+                    projection,
+                    filter,
+                    order_by,
+                    limit,
+                    offset,
+                }
             }
             Statement::Update { table, assignments, filter } => {
                 let (access, residual_filter) = self.plan_table_access(&table, filter)?;
@@ -170,6 +178,7 @@ impl QueryPlanner {
                         inner: right_plan,
                         inner_index: index.name,
                         on,
+                        inner_first: false,
                     });
                 }
                 if let Some(index) = join_index(&self.catalog, &left, &on.left)? {
@@ -178,6 +187,7 @@ impl QueryPlanner {
                         inner: left_plan,
                         inner_index: index.name,
                         on: JoinCondition { left: on.right, right: on.left },
+                        inner_first: true,
                     });
                 }
                 Ok(PlannedSource::NestedLoopJoin { left: left_plan, right: right_plan, on })
@@ -239,12 +249,7 @@ impl QueryPlanner {
         Ok(None)
     }
 
-    fn range_access(
-        &self,
-        table: &str,
-        filter: &FilterExpr,
-    ) -> Result<Option<(IndexDefinition, Option<RangeBound>, Option<RangeBound>, Option<FilterExpr>)>>
-    {
+    fn range_access(&self, table: &str, filter: &FilterExpr) -> Result<Option<RangeAccessPlan>> {
         let mut best = None;
         for index in self.catalog.indexes_for_table(table)? {
             let mut lower = None;
@@ -325,7 +330,7 @@ fn remove_conjunct(filter: &FilterExpr, target: &FilterExpr) -> Option<FilterExp
 }
 
 fn remove_conjuncts(filter: &FilterExpr, targets: &[&FilterExpr]) -> Option<FilterExpr> {
-    if targets.iter().any(|target| *target == filter) {
+    if targets.contains(&filter) {
         return None;
     }
     match filter {
@@ -340,6 +345,9 @@ fn remove_conjuncts(filter: &FilterExpr, targets: &[&FilterExpr]) -> Option<Filt
         other => Some(other.clone()),
     }
 }
+
+type RangeAccessPlan =
+    (IndexDefinition, Option<RangeBound>, Option<RangeBound>, Option<FilterExpr>);
 
 fn filter_for_table(filter: &FilterExpr, table: &TableRef) -> Option<FilterExpr> {
     match filter {
@@ -396,9 +404,12 @@ mod tests {
         let plan = planner
             .plan(parse_sql("SELECT * FROM users WHERE id = NULL;").expect("parse"))
             .expect("plan");
-        let PhysicalPlan::Select { source: PlannedSource::Table { access, .. }, .. } = plan else {
+        let PhysicalPlan::Select { source, .. } = plan else {
             panic!("unexpected plan");
         };
-        assert_eq!(access, TableAccess::Empty);
+        let PlannedSource::Table { access, .. } = source.as_ref() else {
+            panic!("unexpected source");
+        };
+        assert_eq!(*access, TableAccess::Empty);
     }
 }

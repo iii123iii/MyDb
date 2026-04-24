@@ -104,7 +104,7 @@ impl SqlExecutor {
             }
             PhysicalPlan::Select { source, projection, filter, order_by, limit, offset } => self
                 .execute_select(
-                    SelectPlan { source, projection, filter, order_by, limit, offset },
+                    SelectPlan { source: *source, projection, filter, order_by, limit, offset },
                     txn,
                 ),
             PhysicalPlan::Update { table, assignments, access, residual_filter } => {
@@ -131,12 +131,24 @@ impl SqlExecutor {
             PhysicalPlan::Delete { table, access, residual_filter } => {
                 let definition = self.catalog.get_table(&table)?;
                 let affected_rows = match (access, residual_filter.as_ref()) {
-                    (_, Some(filter)) => self.rowstore.delete_where_txn(
-                        &definition,
-                        txn,
-                        Some(&self.transactions),
-                        |row| row_matches_single_table(&definition, row, filter),
-                    )?,
+                    (_, Some(filter)) => {
+                        let row_ids = self
+                            .plan_rows(
+                                &definition,
+                                txn,
+                                &TableAccess::FullScan { table },
+                                Some(filter),
+                            )?
+                            .into_iter()
+                            .map(|(row_id, _)| row_id)
+                            .collect::<Vec<_>>();
+                        self.rowstore.delete_row_ids_txn(
+                            &definition,
+                            txn,
+                            Some(&self.transactions),
+                            &row_ids,
+                        )?
+                    }
                     (access, None) => match &access {
                         TableAccess::FullScan { .. } => self.rowstore.delete_all_txn(
                             &definition,
@@ -169,7 +181,15 @@ impl SqlExecutor {
     fn execute_select(&self, plan: SelectPlan, txn: Transaction) -> Result<ResultSet> {
         let mut working_set = self.materialize_source(&plan.source, txn)?;
         if let Some(filter) = plan.filter.as_ref() {
-            working_set.rows.retain(|row| row_matches(&working_set.columns, row, filter));
+            working_set.rows = working_set
+                .rows
+                .into_iter()
+                .filter_map(|row| match row_matches(&working_set.columns, &row, filter) {
+                    Ok(true) => Some(Ok(row)),
+                    Ok(false) => None,
+                    Err(error) => Some(Err(error)),
+                })
+                .collect::<Result<Vec<_>>>()?;
         }
 
         let has_aggregates = projection_has_aggregates(&plan.projection);
@@ -201,8 +221,8 @@ impl SqlExecutor {
             PlannedSource::NestedLoopJoin { left, right, on } => {
                 self.materialize_join(left, right, on, txn)
             }
-            PlannedSource::IndexNestedLoopJoin { outer, inner, inner_index, on } => {
-                self.materialize_index_join(outer, inner, inner_index, on, txn)
+            PlannedSource::IndexNestedLoopJoin { outer, inner, inner_index, on, inner_first } => {
+                self.materialize_index_join(outer, inner, inner_index, on, *inner_first, txn)
             }
         }
     }
@@ -306,6 +326,7 @@ impl SqlExecutor {
         inner: &PlannedTable,
         inner_index: &str,
         on: &db_sql_parser::JoinCondition,
+        inner_first: bool,
         txn: Transaction,
     ) -> Result<WorkingSet> {
         let outer_definition = self.catalog.get_table(&outer.table.name)?;
@@ -350,24 +371,38 @@ impl SqlExecutor {
                 Some(&self.transactions),
                 &index.lookup_eq(value)?,
             )? {
-                if inner.residual_filter.as_ref().is_some_and(|filter| {
-                    !row_matches_single_table(&inner_definition, &inner_row, filter)
-                }) {
+                if let Some(filter) = inner.residual_filter.as_ref()
+                    && !row_matches_single_table(&inner_definition, &inner_row, filter)?
+                {
                     continue;
                 }
                 let Some(inner_value) = inner_row.values.get(inner_column_index) else {
                     continue;
                 };
                 if compare_values(value, inner_value, db_sql_parser::ComparisonOp::Eq) {
-                    let mut values = outer_row.values.clone();
-                    values.extend(inner_row.values.clone());
+                    let mut values = if inner_first {
+                        inner_row.values.clone()
+                    } else {
+                        outer_row.values.clone()
+                    };
+                    if inner_first {
+                        values.extend(outer_row.values.clone());
+                    } else {
+                        values.extend(inner_row.values.clone());
+                    }
                     rows.push(Row { values });
                 }
             }
         }
 
-        let mut columns = outer_columns;
-        columns.extend(inner_columns);
+        let mut columns;
+        if inner_first {
+            columns = inner_columns;
+            columns.extend(outer_columns);
+        } else {
+            columns = outer_columns;
+            columns.extend(inner_columns);
+        }
         Ok(WorkingSet { columns, rows, multiple_sources: true })
     }
 
@@ -422,8 +457,14 @@ impl SqlExecutor {
         Ok(match residual_filter {
             Some(filter) => candidate_rows
                 .into_iter()
-                .filter(|(_, row)| row_matches_single_table(definition, row, filter))
-                .collect(),
+                .filter_map(|(row_id, row)| {
+                    match row_matches_single_table(definition, &row, filter) {
+                        Ok(true) => Some(Ok((row_id, row))),
+                        Ok(false) => None,
+                        Err(error) => Some(Err(error)),
+                    }
+                })
+                .collect::<Result<Vec<_>>>()?,
             None => candidate_rows,
         })
     }

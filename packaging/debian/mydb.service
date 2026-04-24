@@ -1,0 +1,16 @@
+[Unit]
+Description=mydb database server
+After=network.target
+
+[Service]
+Type=simple
+User=mydb
+Group=mydb
+WorkingDirectory=/var/lib/mydb
+EnvironmentFile=-/etc/mydb/mydb.env
+ExecStart=/usr/bin/mydb serve
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

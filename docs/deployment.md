@@ -11,9 +11,59 @@ It is not ready for direct public exposure because:
 
 That means the safe deployment shape today is:
 
-- Run `db-node serve` on the target machine.
+- Run `mydb serve` from the Debian package, or `db-node serve` from a direct development build.
 - Bind to `127.0.0.1:4400` or another localhost port.
 - Use the shell or another local process on the same machine to connect.
+
+## Debian Package
+
+The Debian package installs the command as `mydb`, creates the service user, and creates these directories automatically:
+
+- `/etc/mydb`
+- `/var/lib/mydb`
+- `/var/log/mydb`
+- `/run/mydb`
+
+Build the package on a Debian/Ubuntu machine:
+
+```bash
+sudo apt update
+sudo apt install -y build-essential curl pkg-config libssl-dev dpkg-dev
+curl https://sh.rustup.rs -sSf | sh
+source "$HOME/.cargo/env"
+rustup update stable
+bash scripts/build-deb.sh
+```
+
+This workspace requires Cargo 1.85 or newer because it uses Rust 2024 edition and Cargo resolver 3. If `cargo --version` still shows an older system Cargo, run `export PATH="$HOME/.cargo/bin:$PATH"` before building.
+
+The package is written to `dist/mydb_0.1.0_<arch>.deb`. Install it with:
+
+```bash
+cd dist
+sudo apt install ./mydb_0.1.0_amd64.deb
+```
+
+The package ships:
+
+- `/usr/bin/mydb`
+- `/etc/mydb/mydb.env`
+- `/lib/systemd/system/mydb.service`
+
+Edit `/etc/mydb/mydb.env` before enabling the service in any non-throwaway environment, especially `DB_USERNAME` and `DB_PASSWORD`.
+
+Start the service:
+
+```bash
+sudo systemctl enable --now mydb
+systemctl status mydb
+```
+
+Connect locally:
+
+```bash
+mydb shell --addr 127.0.0.1:4400 --username admin --password admin
+```
 
 ## Build Once
 
@@ -23,7 +73,7 @@ From the workspace root:
 cargo build --release -p db-node
 ```
 
-Binary output:
+Development binary output:
 
 - Linux: `target/release/db-node`
 - Windows: `target\release\db-node.exe`

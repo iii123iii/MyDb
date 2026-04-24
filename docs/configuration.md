@@ -2,7 +2,7 @@
 
 ## Server Configuration
 
-`db-node serve` reads these environment variables.
+`mydb serve` reads these environment variables when installed from the Debian package. The development binary `db-node serve` reads the same variables.
 
 | Variable | Required | Default | Current behavior |
 | --- | --- | --- | --- |
@@ -24,7 +24,7 @@
 
 ## Shell Configuration
 
-`db-node shell` uses these defaults when flags are not supplied:
+`mydb shell` uses these defaults when flags are not supplied. The development binary `db-node shell` reads the same variables.
 
 | Variable | Required | Default | Notes |
 | --- | --- | --- | --- |

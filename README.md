@@ -1,6 +1,6 @@
 # Rust Database Workspace
 
-This workspace contains a small Rust database engine and client stack. The main runnable binary today is `db-node`, which starts a TCP server or an interactive SQL shell.
+This workspace contains a small Rust database engine and client stack. The main runnable Cargo binary is `db-node`; the Linux Debian package installs the command as `mydb`.
 
 The implementation currently supports:
 
@@ -35,6 +35,7 @@ The implementation currently does not support:
 - `crates/shared`: shared Rust crates such as protocol, common types, and codecs.
 - `sdks/rust/db-client-core` and `sdks/rust/db-client-rust`: Rust client API.
 - `sdks/python/db-client-python`: Python client package.
+- `sdks/node/db-client-node`: typed Node.js client package.
 - `crates/database/db-integration-tests`: end-to-end network tests.
 
 More detail: `docs/architecture.md`
@@ -83,10 +84,16 @@ Defaults:
 - `DB_VACUUM_INTERVAL_SECS=60`
 - `DB_VACUUM_MIN_DEAD_ROWS=1000`
 
-Open the shell against the local server:
+Open the shell against the local server during development:
 
 ```bash
 cargo run -p db-node -- shell
+```
+
+After installing the Debian package, use:
+
+```bash
+mydb shell
 ```
 
 Run one statement without entering the interactive shell:
@@ -112,10 +119,10 @@ cargo run -p db-node -- serve
 
 ## Shell Usage
 
-Start interactive mode:
+Start interactive mode from an installed Debian package:
 
 ```bash
-db-node shell
+mydb shell
 ```
 
 Supported shell commands:

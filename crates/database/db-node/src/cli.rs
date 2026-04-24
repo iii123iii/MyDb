@@ -128,11 +128,11 @@ fn cli_error(message: impl Into<String>) -> Box<dyn std::error::Error> {
 
 fn print_usage() {
     eprintln!("Usage:");
-    eprintln!("  db-node serve");
+    eprintln!("  mydb serve");
     eprintln!(
-        "  db-node shell [--addr HOST:PORT] [--username USER] [--password PASS] [--execute SQL]"
+        "  mydb shell [--addr HOST:PORT] [--username USER] [--password PASS] [--execute SQL]"
     );
     eprintln!(
-        "  db-node shell [--tls-mode disabled|require] [--tls-ca-cert-path PATH] [--tls-server-name NAME]"
+        "  mydb shell [--tls-mode disabled|require] [--tls-ca-cert-path PATH] [--tls-server-name NAME]"
     );
 }

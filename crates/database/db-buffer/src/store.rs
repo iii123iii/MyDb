@@ -115,6 +115,15 @@ impl PageStore {
         Ok(records)
     }
 
+    pub fn record_count(&self) -> Result<usize> {
+        let mut count = 0;
+        self.for_each_record(|_| {
+            count += 1;
+            Ok(())
+        })?;
+        Ok(count)
+    }
+
     pub fn for_each_record<F>(&self, mut visit: F) -> Result<()>
     where
         F: FnMut(Vec<u8>) -> Result<()>,

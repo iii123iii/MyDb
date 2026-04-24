@@ -86,7 +86,7 @@ impl RowStore {
                     .lock()
                     .map_err(|_| DbError::invalid_state("rowstore io lock poisoned"))?;
                 let store = PageStore::open(path)?;
-                let row_id = store.read_all_records()?.len() as u64 + 1;
+                let row_id = store.record_count()? as u64 + 1;
                 store.append_record(&serialize_versioned_row(&row))?;
                 Ok(row_id)
             }

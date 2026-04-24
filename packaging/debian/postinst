@@ -1,0 +1,22 @@
+#!/bin/sh
+set -e
+
+if ! getent group mydb >/dev/null 2>&1; then
+    addgroup --system mydb >/dev/null
+fi
+
+if ! id mydb >/dev/null 2>&1; then
+    adduser --system --ingroup mydb --home /var/lib/mydb --no-create-home --disabled-login --disabled-password mydb >/dev/null
+fi
+
+install -d -m 0755 /etc/mydb
+install -d -m 0750 -o mydb -g mydb /var/lib/mydb
+install -d -m 0750 -o mydb -g mydb /var/log/mydb
+install -d -m 0755 /run/mydb
+chown mydb:mydb /run/mydb
+
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload || true
+fi
+
+exit 0

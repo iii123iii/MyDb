@@ -3,6 +3,7 @@ from __future__ import annotations
 import socket
 import ssl
 from dataclasses import dataclass
+from typing import BinaryIO
 
 from .protocol import (
     FrameHeader,
@@ -32,8 +33,18 @@ class TlsConfig:
 
 
 class Client:
-    def __init__(self, stream: socket.socket, session_id: bytes) -> None:
-        self._stream = stream.makefile("rwb")
+    def __init__(
+        self,
+        stream: socket.socket | BinaryIO,
+        session_id: bytes,
+        sock: socket.socket | None = None,
+    ) -> None:
+        if sock is None and isinstance(stream, socket.socket):
+            self._socket: socket.socket | None = stream
+            self._stream = stream.makefile("rwb")
+        else:
+            self._socket = sock
+            self._stream = stream
         self._session_id = session_id
 
     @classmethod
@@ -82,10 +93,12 @@ class Client:
         ready, message = decode_auth_result(body)
         if not ready:
             raise ValueError(message)
-        return cls(raw, session_id)
+        return cls(stream, session_id, raw)
 
     def close(self) -> None:
         self._stream.close()
+        if self._socket is not None:
+            self._socket.close()
 
     def ping(self, payload: str) -> str:
         request_id = next_identifier()

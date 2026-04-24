@@ -2,12 +2,12 @@
 
 ## Runtime Shape
 
-`db-node` is the only binary target in the workspace.
+`db-node` is the only binary target in the workspace. The Debian package installs that binary as the `mydb` command.
 
 It has two modes:
 
-- `db-node serve`: starts the TCP database server.
-- `db-node shell`: starts a client shell that connects to a running server.
+- `mydb serve` or `db-node serve`: starts the TCP database server.
+- `mydb shell` or `db-node shell`: starts a client shell that connects to a running server.
 
 The server startup path is:
 

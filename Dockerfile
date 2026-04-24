@@ -2,8 +2,8 @@ FROM rust:bookworm AS build
 WORKDIR /workspace
 
 COPY Cargo.toml Cargo.lock ./
-COPY database ./database
-COPY libraries ./libraries
+COPY crates ./crates
+COPY sdks ./sdks
 
 RUN cargo build --release -p db-node
 

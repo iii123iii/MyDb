@@ -115,6 +115,50 @@ fn update_projection_and_limit_work() {
 }
 
 #[test]
+fn rejects_schema_violations_and_unknown_filter_columns() {
+    let executor = SqlExecutor::new(Catalog::new(), RowStore::new());
+    executor
+        .execute(Statement::CreateTable { name: "users".to_string(), columns: users_columns() })
+        .expect("create table");
+
+    let error = executor
+        .execute(Statement::Insert {
+            table: "users".to_string(),
+            columns: None,
+            values: vec![Value::Integer(1), Value::Null],
+        })
+        .expect_err("not-null insert should fail");
+    assert!(error.to_string().contains("cannot be null"));
+
+    executor
+        .execute(Statement::Insert {
+            table: "users".to_string(),
+            columns: None,
+            values: vec![Value::Integer(1), Value::Text("alice".to_string())],
+        })
+        .expect("insert row");
+
+    let error = executor
+        .execute(Statement::Update {
+            table: "users".to_string(),
+            assignments: vec![("name".to_string(), Value::Null)],
+            filter: None,
+        })
+        .expect_err("not-null update should fail");
+    assert!(error.to_string().contains("cannot be null"));
+
+    let error = executor
+        .execute(parse_sql("SELECT * FROM users WHERE missing = 1;").expect("parse"))
+        .expect_err("unknown filter should fail");
+    assert!(error.to_string().contains("unknown filter column"));
+
+    let error = executor
+        .execute(parse_sql("DELETE FROM users WHERE missing = 1;").expect("parse"))
+        .expect_err("unknown delete filter should fail");
+    assert!(error.to_string().contains("unknown filter column"));
+}
+
+#[test]
 fn order_by_offset_aggregates_and_join_work() {
     let executor = SqlExecutor::new(Catalog::new(), RowStore::new());
     executor
@@ -178,6 +222,48 @@ fn order_by_offset_aggregates_and_join_work() {
     assert_eq!(
         joined.rows[2].values,
         vec![Value::Text("alice".to_string()), Value::Text("world".to_string())]
+    );
+}
+
+#[test]
+fn indexed_join_preserves_select_star_column_order() {
+    let executor = SqlExecutor::new(Catalog::new(), RowStore::new());
+    executor
+        .execute(Statement::CreateTable { name: "users".to_string(), columns: users_columns() })
+        .expect("create users");
+    executor
+        .execute(Statement::CreateTable { name: "posts".to_string(), columns: posts_columns() })
+        .expect("create posts");
+    executor
+        .execute(parse_sql("INSERT INTO users VALUES (1, 'alice');").expect("parse"))
+        .expect("insert user");
+    executor
+        .execute(parse_sql("INSERT INTO posts VALUES (10, 1, 'hello');").expect("parse"))
+        .expect("insert post");
+    executor
+        .execute(parse_sql("CREATE INDEX idx_users_id ON users (id);").expect("parse"))
+        .expect("create left index");
+
+    let joined = executor
+        .execute(
+            parse_sql("SELECT * FROM users AS u INNER JOIN posts AS p ON u.id = p.user_id;")
+                .expect("parse join"),
+        )
+        .expect("execute indexed join");
+
+    assert_eq!(
+        joined.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(),
+        vec!["u.id", "u.name", "p.id", "p.user_id", "p.title"]
+    );
+    assert_eq!(
+        joined.rows[0].values,
+        vec![
+            Value::Integer(1),
+            Value::Text("alice".to_string()),
+            Value::Integer(10),
+            Value::Integer(1),
+            Value::Text("hello".to_string()),
+        ]
     );
 }
 
