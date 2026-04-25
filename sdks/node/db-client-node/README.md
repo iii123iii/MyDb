@@ -4,12 +4,18 @@ Typed Node.js client for the custom database TCP protocol.
 
 ## Install
 
+Requirements:
+
+- Node.js 18+
+
 From this package directory:
 
 ```bash
 npm install
 npm run build
 ```
+
+The package entry point is `db-client-node` and the published files come from `dist/`.
 
 ## Example
 
@@ -47,6 +53,14 @@ await client.close();
 
 Prepared parameters are sent as typed values and are bound by the server before planning; the client does not interpolate values into SQL strings.
 
+## API Notes
+
+- `Client.connect(addr, options)` expects `addr` in `host:port` form.
+- `executeSql(sql)` returns a single `ResultSet`.
+- `executeSqlBatch(sql)` returns one `ResultSet` per statement in the batch.
+- `prepare`, `executePrepared`, and `closePrepared` provide typed prepared-statement support.
+- `ping(payload)` sends a wire-level ping and returns the server payload.
+
 ## TLS
 
 ```ts
@@ -59,3 +73,5 @@ const client = await Client.connect("127.0.0.1:4400", {
   },
 });
 ```
+
+`tls.caCertPath` is required when TLS is enabled. `tls.serverName` is optional and defaults to the requested host.

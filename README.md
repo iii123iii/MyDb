@@ -25,19 +25,30 @@ The implementation currently does not support:
 ## Workspace Layout
 
 - `crates/database/db-node`: runnable server and shell binary.
-- `crates/database/db-network`: TCP server and protocol handling.
-- `crates/database/db-coordinator`: SQL orchestration, recovery, and persistence wiring.
-- `crates/database/db-sql-parser`: supported SQL parsing.
-- `crates/database/db-sql-executor`: statement execution.
-- `crates/database/db-rowstore`: in-memory and page-backed row storage with MVCC metadata.
-- `crates/database/db-catalog`: table metadata persistence.
-- `crates/database/db-wal`: write-ahead operation log.
 - `crates/database/db-auth`: username/password authentication.
-- `crates/shared`: shared Rust crates such as protocol, common types, and codecs.
+- `crates/database/db-buffer`: page-buffer management for persisted storage.
+- `crates/database/db-catalog`: table metadata persistence.
+- `crates/database/db-config`: environment-driven server configuration.
+- `crates/database/db-coordinator`: SQL orchestration, recovery, and persistence wiring.
+- `crates/database/db-index`: index maintenance and lookup helpers.
+- `crates/database/db-mvcc`: transaction visibility and vacuum primitives.
+- `crates/database/db-network`: TCP server and protocol handling.
+- `crates/database/db-observability`: logging and tracing setup.
+- `crates/database/db-planner`: logical planning for supported SQL statements.
+- `crates/database/db-recovery`: checkpoint and startup recovery flow.
+- `crates/database/db-replication`: replication-oriented protocol and state scaffolding.
+- `crates/database/db-rowstore`: in-memory and page-backed row storage with MVCC metadata.
+- `crates/database/db-sharding`: shard routing and remote execution support.
+- `crates/database/db-sql-executor`: statement execution.
+- `crates/database/db-sql-parser`: supported SQL parsing.
+- `crates/database/db-txn`: transaction state and coordination helpers.
+- `crates/database/db-wal`: write-ahead operation log.
+- `crates/shared/db-common`, `db-protocol`, `db-protocol-codec`, and `db-types`: shared types, framing, codecs, and helpers.
 - `sdks/rust/db-client-core` and `sdks/rust/db-client-rust`: Rust client API.
 - `sdks/python/db-client-python`: Python client package.
 - `sdks/node/db-client-node`: typed Node.js client package.
 - `crates/database/db-integration-tests`: end-to-end network tests.
+- `dist/`: packaged build artifacts such as the Debian package output.
 
 More detail: `docs/architecture.md`
 
@@ -52,6 +63,8 @@ Optional:
 
 - Docker, only if you want container packaging.
 - A process supervisor such as `systemd`, `nohup`, Task Scheduler, or NSSM.
+- Node.js 18+ if you want to build the Node SDK locally.
+- Python 3.10+ if you want to install or test the Python SDK locally.
 
 ## Local Development
 
@@ -267,4 +280,11 @@ The workspace includes unit tests and end-to-end integration tests. A typical fo
 
 ```bash
 cargo test -p db-node -p db-config -p db-integration-tests
+```
+
+SDK-specific validation:
+
+```bash
+cd sdks/node/db-client-node && npm install && npm run typecheck
+cd sdks/python/db-client-python && python -m pip install -e .
 ```

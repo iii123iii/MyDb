@@ -16,7 +16,9 @@ The server startup path is:
 3. Initialize minimal observability logging.
 4. Build an `Authenticator` from configured credentials.
 5. Build a `DatabaseCoordinator` with on-disk storage rooted at `DB_DATA_DIR`.
-6. Start `DatabaseServer` and accept TCP connections until shutdown.
+6. Rebuild persisted index definitions into in-memory index structures before serving traffic.
+7. Start `DatabaseServer` and accept TCP connections until shutdown.
+8. Optionally start a localhost-only metrics and health HTTP listener when `DB_METRICS_ADDR` is set.
 
 ## Request Flow
 
@@ -33,6 +35,8 @@ For each client connection:
 The Rust client in `db-client-core` implements the same handshake and frame sequence.
 
 Prepared statements are stored on the server as parsed statements with `$1`, `$2`, ... placeholders. `ExecutePrepared` sends typed `db_types::Value` parameters, and the server binds those values into the parsed statement before planning; it does not perform SQL string substitution.
+
+The built-in shell is a thin client over the same protocol. In addition to raw SQL, it supports local directives such as `\tables`, `\schema TABLE`, `\indexes [TABLE]`, and `\timing`.
 
 ## Storage Model
 
@@ -59,16 +63,19 @@ SQL handling flows through these stages:
 
 1. `db-sql-parser` parses SQL text into engine-owned script and statement structures.
 2. `db-coordinator` validates request shape, executes each statement in order, routes cluster-safe statements, and persists mutating SQL through `db-wal`. Public query APIs are async-first, and node-to-node RPCs run on the existing Tokio runtime instead of creating a runtime per request.
-3. `db-planner` turns statements into physical plans with full-scan, empty-scan, equality-index, range-index, and simple join access paths.
+3. `db-planner` turns statements into physical plans with full-scan, empty-scan, equality-index, range-index, nested-loop, index-nested-loop, hash-join, and sort-merge join access paths.
 4. `db-sql-executor` starts a transaction and executes the physical plan.
 5. `db-catalog` resolves table and index metadata.
 6. `db-rowstore` reads or writes versioned rows.
 7. `db-index` provides in-memory B-tree indexes for equality and range lookups.
 8. `db-txn` and `db-mvcc` provide transaction ids and row visibility rules.
+9. `db-observability` records query and maintenance counters that feed the optional metrics endpoint.
 
 Index metadata is persisted in `catalog.meta`, but index contents are in memory. On startup, after page recovery and catalog reconciliation, the coordinator rebuilds all cataloged indexes from visible rowstore data before accepting queries. During normal execution, inserts, updates, and deletes maintain affected index entries incrementally.
 
 `db-txn` stores transaction state in a concurrent map and row visibility uses per-statement snapshots. The in-memory rowstore also uses per-table locks, so unrelated in-memory tables do not share one global row map lock.
+
+When metrics are enabled, the HTTP listener serves `GET /health` with a simple `ok` response and `GET /metrics` with process counters such as connections, query totals, query errors, total query latency, checkpoints, and vacuums.
 
 ## Maintenance
 
@@ -110,7 +117,7 @@ Core crates actively used by the runnable path:
 Scaffolding or utility crates not currently wired into `db-node serve`:
 
 - `db-replication`: quorum and replicated log primitives.
-- `db-sharding`: hash-based shard assignment primitives.
+- `db-sharding`: shard assignment primitives used by coordinator routing, but not yet a complete standalone distributed data-management layer.
 
 ## Security and Exposure Limits
 

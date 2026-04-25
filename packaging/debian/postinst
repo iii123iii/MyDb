@@ -16,7 +16,14 @@ install -d -m 0755 /run/mydb
 chown mydb:mydb /run/mydb
 
 if command -v systemctl >/dev/null 2>&1; then
-    systemctl daemon-reload || true
+    systemctl daemon-reload >/dev/null 2>&1 || true
+
+    case "$1" in
+        configure)
+            systemctl enable mydb.service >/dev/null 2>&1 || true
+            systemctl restart mydb.service >/dev/null 2>&1 || systemctl start mydb.service >/dev/null 2>&1 || true
+            ;;
+    esac
 fi
 
 exit 0

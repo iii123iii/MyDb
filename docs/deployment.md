@@ -51,12 +51,12 @@ The package ships:
 - `/etc/mydb/mydb.env`
 - `/lib/systemd/system/mydb.service`
 
-Edit `/etc/mydb/mydb.env` before enabling the service in any non-throwaway environment, especially `DB_USERNAME` and `DB_PASSWORD`.
+On install, the package reloads `systemd`, enables `mydb.service`, and tries to start it automatically. In non-throwaway environments, update `/etc/mydb/mydb.env` first if you do not want the default credentials.
 
-Start the service:
+Manage the service:
 
 ```bash
-sudo systemctl enable --now mydb
+sudo systemctl restart mydb
 systemctl status mydb
 ```
 
@@ -221,6 +221,7 @@ cargo run -p db-node -- shell --addr 127.0.0.1:4400
 
 - `Ctrl+C` triggers graceful shutdown in the server process.
 - The startup log prints server name, bind address, and TLS status.
+- If `DB_METRICS_ADDR` is set, the process also exposes localhost-only `GET /health` and `GET /metrics` endpoints.
 - The shell can run interactively or with `--execute` for one-shot commands and multi-statement scripts.
 - Back up the full `DB_DATA_DIR`.
 

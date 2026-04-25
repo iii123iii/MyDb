@@ -2,6 +2,20 @@
 
 Typed Python client for the custom database TCP protocol.
 
+## Install
+
+Requirements:
+
+- Python 3.10+
+
+From this package directory:
+
+```bash
+python -m pip install -e .
+```
+
+The import package is `db_client`, while the distribution name is `db-client-python`.
+
 ## Example
 
 ```python
@@ -33,6 +47,14 @@ client.close()
 
 Prepared parameters are sent as typed values and are bound by the server before planning; the client does not interpolate values into SQL strings.
 
+## API Notes
+
+- `Client.connect(addr, username=..., password=...)` expects `addr` in `host:port` form.
+- `execute_sql(sql)` returns a single `ResultSet`.
+- `execute_sql_batch(sql)` returns one `ResultSet` per statement in the batch.
+- `prepare`, `execute_prepared`, and `close_prepared` provide typed prepared-statement support.
+- `ping(payload)` sends a wire-level ping and returns the server payload.
+
 ## TLS
 
 ```python
@@ -43,3 +65,5 @@ client = Client.connect(
     tls=TlsConfig(ca_cert_path="./certs/ca.pem", server_name="db-node"),
 )
 ```
+
+`TlsConfig.ca_cert_path` is required when TLS is enabled. `server_name` is optional and defaults to the requested host.
