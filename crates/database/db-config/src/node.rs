@@ -15,6 +15,7 @@ pub struct NodeConfig {
     pub data_dir: String,
     pub tls: TlsConfig,
     pub maintenance: MaintenanceConfig,
+    pub metrics_addr: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +50,7 @@ impl NodeConfig {
                 cert_path: get("DB_TLS_CERT_PATH"),
                 key_path: get("DB_TLS_KEY_PATH"),
             },
+            metrics_addr: get("DB_METRICS_ADDR"),
             maintenance: MaintenanceConfig {
                 enabled: parse_bool(get("DB_MAINTENANCE_ENABLED")).unwrap_or(true),
                 checkpoint_interval_secs: parse_u64(get("DB_CHECKPOINT_INTERVAL_SECS"), 60),
@@ -98,6 +100,12 @@ impl NodeConfig {
         {
             return Ok(());
         }
+        if let Some(addr) = &self.metrics_addr
+            && !addr.starts_with("127.0.0.1:")
+            && !addr.starts_with("localhost:")
+        {
+            return Err(DbError::invalid_input("metrics bind must be localhost-only"));
+        }
         Ok(())
     }
 
@@ -128,6 +136,7 @@ impl std::fmt::Debug for NodeConfig {
             .field("tls_cert_path", &self.tls.cert_path)
             .field("tls_key_path", &self.tls.key_path.as_ref().map(|_| "<redacted>"))
             .field("maintenance", &self.maintenance)
+            .field("metrics_addr", &self.metrics_addr)
             .finish()
     }
 }

@@ -10,8 +10,8 @@ from .types import ColumnSchema, ColumnType, Row, Value
 
 
 MAGIC = b"DBX1"
-VERSION_MAJOR = 0
-VERSION_MINOR = 1
+VERSION_MAJOR = 2
+VERSION_MINOR = 0
 HEADER_LENGTH = 60
 
 
@@ -30,6 +30,10 @@ class MessageType(IntEnum):
     ERROR = 12
     EXECUTE_SQL_BATCH = 20
     RESULT_BATCH_COMPLETE = 21
+    PREPARE_SQL = 22
+    PREPARE_SQL_RESULT = 23
+    EXECUTE_PREPARED = 24
+    CLOSE_PREPARED = 25
 
 
 @dataclass(slots=True)
@@ -105,6 +109,22 @@ def encode_auth_request(username: str, password: str) -> bytes:
 
 def encode_execute_sql(sql: str) -> bytes:
     return encode_string(sql)
+
+
+def encode_prepare_sql(sql: str) -> bytes:
+    return b"\x00" + encode_string(sql)
+
+
+def encode_execute_prepared(statement_id: int, params: list[Value]) -> bytes:
+    return struct.pack(">Q", statement_id) + encode_row(params)
+
+
+def encode_close_prepared(statement_id: int) -> bytes:
+    return struct.pack(">Q", statement_id)
+
+
+def decode_prepare_sql_result(body: bytes) -> int:
+    return struct.unpack(">Q", body[:8])[0]
 
 
 def decode_auth_response(body: bytes) -> tuple[bool, str]:
@@ -203,6 +223,31 @@ def decode_result_complete(body: bytes) -> int:
 
 def decode_result_batch_complete(body: bytes) -> int:
     return struct.unpack(">I", body)[0]
+
+
+def encode_row(values: list[Value]) -> bytes:
+    out = bytearray(struct.pack(">I", len(values)))
+    for value in values:
+        if value is None:
+            out.append(0)
+        elif isinstance(value, bool):
+            out.append(3)
+            out.append(1 if value else 0)
+        elif isinstance(value, int):
+            if -(2**31) <= value < 2**31:
+                out.append(1)
+                out.extend(struct.pack(">i", value))
+            else:
+                out.append(2)
+                out.extend(struct.pack(">q", value))
+        elif isinstance(value, bytes):
+            out.append(11)
+            out.extend(struct.pack(">I", len(value)))
+            out.extend(value)
+        else:
+            out.append(4)
+            out.extend(encode_string(str(value)))
+    return bytes(out)
 
 
 def read_exact(stream: BinaryIO, length: int) -> bytes:

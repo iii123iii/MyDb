@@ -27,6 +27,7 @@ pub struct ColumnSchema {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
+    Parameter(usize),
     Null,
     SmallInt(i16),
     Integer(i32),

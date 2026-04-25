@@ -6,7 +6,8 @@
 
 | Variable | Required | Default | Current behavior |
 | --- | --- | --- | --- |
-| `DB_BIND_ADDR` | No | `127.0.0.1:4400` | Must remain localhost in this build. Public binds are rejected. |
+| `DB_BIND_ADDR` | No | `127.0.0.1:4400` | Public binds are allowed only when TLS is required. |
+| `DB_NODE_ID` | No | `1` | Local node id used by shard routing and replication metadata. |
 | `DB_SERVER_NAME` | No | `db-node` | Reported in server hello and startup log output. |
 | `DB_USERNAME` | No | `admin` | Used for simple username/password auth. |
 | `DB_PASSWORD` | No | `admin` | Used for simple username/password auth. |
@@ -16,11 +17,13 @@
 | `DB_CHECKPOINT_WAL_BYTES` | No | `16777216` | Intended WAL size threshold for checkpointing. |
 | `DB_CHECKPOINT_MAX_WAL_BYTES` | No | `268435456` | Safety cap; checkpointing skips compaction above this size to avoid long writer stalls. |
 | `DB_VACUUM_INTERVAL_SECS` | No | `60` | Background MVCC vacuum loop interval. |
-| `DB_VACUUM_MIN_DEAD_ROWS` | No | `1000` | Minimum dead rows used to amortize vacuum/index rebuild cost. |
-| `DB_TLS_MODE` | No | `disabled` | `require` is parsed but rejected at validation time. |
-| `DB_TLS_ENABLED` | No | unset | Legacy boolean fallback for TLS mode parsing. True values also lead to rejection. |
-| `DB_TLS_CERT_PATH` | No | unset | Rejected if set because TLS transport is not implemented. |
-| `DB_TLS_KEY_PATH` | No | unset | Rejected if set because TLS transport is not implemented. |
+| `DB_VACUUM_MIN_DEAD_ROWS` | No | `1000` | Minimum dead rows used to amortize vacuum cost. |
+| `DB_TLS_MODE` | No | `disabled` | Set to `require` to enable server TLS. |
+| `DB_TLS_ENABLED` | No | unset | Legacy boolean fallback for TLS mode parsing. True values map to TLS required. |
+| `DB_TLS_CERT_PATH` | Required when TLS is required | unset | PEM certificate chain used by the server. |
+| `DB_TLS_KEY_PATH` | Required when TLS is required | unset | PEM private key used by the server. |
+| `DB_CLUSTER_NODES` | No | unset | Optional comma-separated `id=host:port` entries for remote node routing. |
+| `DB_METRICS_ADDR` | No | unset | Optional localhost-only metrics/health HTTP bind address. |
 
 ## Shell Configuration
 
@@ -31,8 +34,10 @@
 | `DB_SHELL_ADDR` | No | `127.0.0.1:4400` | Default remote address for the shell. |
 | `DB_USERNAME` | No | `admin` | Shell login username. |
 | `DB_PASSWORD` | No | `admin` | Shell login password. |
-| `DB_TLS_MODE` | No | `disabled` | `require` is currently rejected by shell validation. |
-| `DB_TLS_ENABLED` | No | unset | Legacy TLS fallback, also rejected when true. |
+| `DB_TLS_MODE` | No | `disabled` | `require` makes the shell use TLS. |
+| `DB_TLS_ENABLED` | No | unset | Legacy TLS fallback. |
+| `DB_TLS_CA_CERT_PATH` | Required when shell TLS is required | unset | CA certificate used by the shell/client to verify the server. |
+| `DB_TLS_SERVER_NAME` | No | host from address | Optional TLS server name override. |
 
 Command-line flags override shell environment values:
 
@@ -41,6 +46,8 @@ Command-line flags override shell environment values:
 - `--password`
 - `--execute` or `-e`
 - `--tls-mode`
+- `--tls-ca-cert-path`
+- `--tls-server-name`
 
 ## What Is Required vs Optional
 
@@ -56,10 +63,9 @@ Optional:
 - Docker packaging
 - A process supervisor
 
-Present but not currently usable:
+Rejected configuration:
 
-- TLS-related settings
-- Public network exposure
+- Cross-host/public exposure without TLS
 
 ## Data Directory Contents
 
@@ -71,7 +77,7 @@ When persistence is enabled through normal `db-node serve` startup, expect:
 
 Back up the entire data directory together rather than copying individual files independently.
 
-Background maintenance rewrites `operations.log` during checkpointing and may rewrite `tables/*.pages` during vacuum. Both operations take coordinator locks and can temporarily delay writes.
+Background maintenance rewrites `operations.log` during checkpointing and may rewrite `tables/*.pages` during vacuum. Both operations take coordinator locks and can temporarily delay writes. Vacuum prunes affected index entries incrementally during normal compaction.
 
 ## SQL Execution Shape
 

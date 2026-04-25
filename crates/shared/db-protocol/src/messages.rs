@@ -1,5 +1,5 @@
 use db_common::SessionId;
-use db_types::{ColumnSchema, Row};
+use db_types::{ColumnSchema, Row, Value};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientHello {
@@ -52,6 +52,30 @@ pub struct ExecuteSql {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecuteSqlBatch {
     pub sql: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrepareSql {
+    pub name: Option<String>,
+    pub sql: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrepareSqlResult {
+    pub statement_id: u64,
+    pub parameters: Vec<ColumnSchema>,
+    pub result_columns: Vec<ColumnSchema>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExecutePrepared {
+    pub statement_id: u64,
+    pub params: Vec<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosePrepared {
+    pub statement_id: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

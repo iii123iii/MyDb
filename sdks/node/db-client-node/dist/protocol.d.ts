@@ -1,5 +1,5 @@
 import type { Duplex } from "node:stream";
-import { type ColumnSchema, type Row } from "./types.js";
+import { type ColumnSchema, type Row, type Value } from "./types.js";
 export declare enum MessageType {
     ClientHello = 1,
     ServerHello = 2,
@@ -14,7 +14,11 @@ export declare enum MessageType {
     ResultComplete = 11,
     Error = 12,
     ExecuteSqlBatch = 20,
-    ResultBatchComplete = 21
+    ResultBatchComplete = 21,
+    PrepareSql = 22,
+    PrepareSqlResult = 23,
+    ExecutePrepared = 24,
+    ClosePrepared = 25
 }
 export interface FrameHeader {
     messageType: MessageType;
@@ -30,6 +34,10 @@ export declare function nextIdentifier(): Buffer;
 export declare function encodeClientHello(clientName: string): Buffer;
 export declare function encodeAuthRequest(username: string, password: string): Buffer;
 export declare function encodeExecuteSql(sql: string): Buffer;
+export declare function encodePrepareSql(sql: string): Buffer;
+export declare function encodeExecutePrepared(statementId: bigint, params: Value[]): Buffer;
+export declare function encodeClosePrepared(statementId: bigint): Buffer;
+export declare function decodePrepareSqlResult(body: Buffer): bigint;
 export declare function writeFrame(stream: Duplex, header: FrameHeader, body: Buffer): Promise<void>;
 export declare class FrameReader {
     private readonly stream;

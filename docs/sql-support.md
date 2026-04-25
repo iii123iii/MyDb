@@ -7,26 +7,34 @@ This document lists SQL forms that the engine accepts and executes. SQL that is 
 | Area | Supported forms | Notes |
 | --- | --- | --- |
 | Create table | `CREATE TABLE name (...)` | Supports `INT`, `BIGINT`, `BOOLEAN`, text-like types, and additional stored type tags. `NOT NULL` is enforced for inserts with explicit column lists. |
-| Create index | `CREATE INDEX name ON table (column)` | Non-unique, single-column B-tree indexes. Equality and range filters can use indexes. |
-| Insert | `INSERT INTO table VALUES (...)` and `INSERT INTO table VALUES (...), (...)` | Column lists are supported. Multi-row `VALUES` batches execute as one statement. |
-| Select | `SELECT *`, column projection, `WHERE`, `ORDER BY`, `OFFSET`, `LIMIT` | Filters support column-to-literal comparisons with `AND` and `OR`. |
-| Aggregates | `COUNT`, `SUM`, `AVG`, `MIN`, `MAX` | Aggregate-only projections are supported. |
-| Joins | Simple `INNER JOIN ... ON left_col = right_col` | Distributed inner joins are rejected unless they can execute locally. |
-| Update | `UPDATE table SET col = literal WHERE ...` | Assignments currently accept literal values. |
-| Delete | `DELETE FROM table WHERE ...` | `DELETE ORDER BY` and `DELETE LIMIT` are not supported. |
+| Drop table | `DROP TABLE name` and `DROP TABLE IF EXISTS name` | Removes the table definition, table rows, and index definitions for that table. |
+| Create index | `CREATE INDEX name ON table (column)`, composite keys, `lower(text_column)`, and `UNIQUE` indexes | Equality and range filters can use the first key of an index. Unique composite and expression indexes are enforced on mutations. |
+| Insert | `INSERT INTO table VALUES (...)`, multi-row `VALUES`, `RETURNING`, and `ON CONFLICT DO NOTHING` / `DO UPDATE SET ...` | Column lists are supported. `ON CONFLICT` handles primary-key and unique-index conflicts; a non-unique index does not create a conflict. Conflict-target validation is intentionally minimal. |
+| Select | `SELECT *`, `DISTINCT`, column/expression projection, `WHERE`, subqueries, CTEs, set operations, `GROUP BY`, `HAVING`, `ORDER BY`, `OFFSET`, `LIMIT` | Filters support column/literal/expression comparisons, `IS NULL`, `IS NOT NULL`, `AND`, `OR`, scalar subqueries, and `WHERE col IN (SELECT ...)`. CTEs are non-recursive. |
+| Aggregates | `COUNT`, `SUM`, `AVG`, `MIN`, `MAX` | Aggregate-only projections and grouped aggregate projections are supported. |
+| Grouping | `SELECT col, COUNT(*) FROM table GROUP BY col HAVING COUNT(*) > 1` | Non-aggregate projected columns must appear in the `GROUP BY` list. `SELECT col FROM table GROUP BY col` is supported. `SELECT *` is allowed only when every projected column is grouped. |
+| Joins | `INNER`, `LEFT OUTER`, `RIGHT OUTER`, `FULL OUTER`, and `CROSS JOIN` | Inner equality joins can use optimized local plans. Broader joins, non-equality `ON` predicates, and left-deep correlated join predicates execute with nested-loop evaluation. Distributed joins are rejected unless they can execute locally. |
+| Update | `UPDATE table SET col = expression WHERE ... RETURNING ...` | Assignments accept expressions over the current row. |
+| Delete | `DELETE FROM table WHERE ... ORDER BY ... LIMIT ... RETURNING ...` | Ordering is by table columns before deletion. |
+| Alter table | `ADD COLUMN`, `DROP COLUMN`, and `RENAME COLUMN` | `DROP COLUMN` rejects primary-key columns and columns referenced by indexes. Indexes are rebuilt after supported table rewrites. |
+| Prepared statements | `$1`, `$2`, ... placeholders in literal positions | Supported through client prepare/execute-prepared APIs. Values are bound as typed parameters before planning. |
 | Batch scripts | Multiple supported statements separated by semicolons | Available through `ExecuteSqlBatch`, Rust `execute_sql_batch`, Python `execute_sql_batch`, and the shell. |
 
 ## Unsupported Statements
 
-Unsupported SQL is rejected with a clear error instead of being accepted as parse-only SQL. Examples include advanced joins, subqueries, set operations, full transaction scripts, views, schemas, sequences, table alteration, unique indexes, partial indexes, expression indexes, and multi-column indexes.
+Unsupported SQL is rejected with a clear error instead of being accepted as parse-only SQL. Examples include recursive CTEs, advanced joins, correlated subquery optimization, views, schemas, sequences, partial indexes, expression indexes beyond `lower(text_column)`, broad built-in function coverage, and advanced grouping features such as `GROUP BY ALL`, grouping sets, rollups, or cubes.
 
 ## Index Semantics
 
 - Index definitions are persisted, while B-tree contents are rebuilt from table rows on startup.
+- Inserts, updates, and deletes maintain affected index entries incrementally during normal execution.
+- Vacuum prunes affected index entries incrementally during normal compaction; full index rebuild remains available only as recovery/admin behavior.
+- Composite keys are stored in declared order. Planner access paths currently use the first key for equality/range scans.
+- Expression indexes currently support `lower(text_column)`.
 - `NULL` sorts first in index order.
-- Equality predicates against `NULL`, such as `WHERE col = NULL`, return no rows.
+- `IS NULL` and `IS NOT NULL` are supported for null checks. Equality predicates against `NULL`, such as `WHERE col = NULL`, return no rows.
 - Low-cardinality indexes can create large in-memory row-id vectors in this implementation.
 
 ## Compatibility
 
-Existing single-statement SQL continues to work through `ExecuteSql` and client `execute_sql` calls. Existing catalog, row, and WAL files remain readable.
+The database is not released and on-disk/client wire compatibility is not guaranteed across development builds. Existing single-statement SQL continues to work through `ExecuteSql` and client `execute_sql` calls for the current protocol version.

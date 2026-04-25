@@ -18,6 +18,8 @@ fn persists_catalog_metadata() {
                 column_type: ColumnType::Integer,
                 nullable: false,
             }],
+            column_defaults: vec![None],
+            primary_key: Vec::new(),
         })
         .expect("create table");
 
@@ -48,6 +50,8 @@ fn persists_index_metadata_and_loads_old_table_only_files() {
                     nullable: false,
                 },
             ],
+            column_defaults: vec![None, None],
+            primary_key: Vec::new(),
         })
         .expect("create table");
     catalog
@@ -55,6 +59,8 @@ fn persists_index_metadata_and_loads_old_table_only_files() {
             name: "idx_users_name".to_string(),
             table: "users".to_string(),
             column: "name".to_string(),
+            unique: false,
+            kind: crate::IndexKind::Secondary,
         })
         .expect("create index");
 

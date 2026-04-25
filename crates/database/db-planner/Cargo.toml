@@ -10,6 +10,7 @@ db-catalog = { path = "../db-catalog" }
 db-common = { path = "../../shared/db-common" }
 db-sql-parser = { path = "../db-sql-parser" }
 db-types = { path = "../../shared/db-types" }
+sqlparser = "0.61.0"
 
 [lints]
 workspace = true

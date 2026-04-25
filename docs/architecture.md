@@ -26,11 +26,13 @@ For each client connection:
 2. The server replies with `ServerHello` and a generated session id.
 3. The client sends `AuthRequest`.
 4. The server validates credentials using `db-auth`.
-5. The client can send `Ping`, `ExecuteSql`, or `ExecuteSqlBatch` frames.
+5. The client can send `Ping`, `ExecuteSql`, `ExecuteSqlBatch`, `PrepareSql`, `ExecutePrepared`, or `ClosePrepared` frames.
 6. SQL execution returns `ResultMeta`, `ResultChunk`, and `ResultComplete` frames.
 7. Batch SQL execution repeats the result frames for each statement and finishes with `ResultBatchComplete`.
 
 The Rust client in `db-client-core` implements the same handshake and frame sequence.
+
+Prepared statements are stored on the server as parsed statements with `$1`, `$2`, ... placeholders. `ExecutePrepared` sends typed `db_types::Value` parameters, and the server binds those values into the parsed statement before planning; it does not perform SQL string substitution.
 
 ## Storage Model
 
@@ -56,7 +58,7 @@ Recovery behavior:
 SQL handling flows through these stages:
 
 1. `db-sql-parser` parses SQL text into engine-owned script and statement structures.
-2. `db-coordinator` validates request shape, executes each statement in order, routes cluster-safe statements, and persists mutating SQL through `db-wal`.
+2. `db-coordinator` validates request shape, executes each statement in order, routes cluster-safe statements, and persists mutating SQL through `db-wal`. Public query APIs are async-first, and node-to-node RPCs run on the existing Tokio runtime instead of creating a runtime per request.
 3. `db-planner` turns statements into physical plans with full-scan, empty-scan, equality-index, range-index, and simple join access paths.
 4. `db-sql-executor` starts a transaction and executes the physical plan.
 5. `db-catalog` resolves table and index metadata.
@@ -64,7 +66,9 @@ SQL handling flows through these stages:
 7. `db-index` provides in-memory B-tree indexes for equality and range lookups.
 8. `db-txn` and `db-mvcc` provide transaction ids and row visibility rules.
 
-Index metadata is persisted in `catalog.meta`, but index contents are in memory. On startup, after page recovery and catalog reconciliation, the coordinator rebuilds all cataloged indexes from visible rowstore data before accepting queries.
+Index metadata is persisted in `catalog.meta`, but index contents are in memory. On startup, after page recovery and catalog reconciliation, the coordinator rebuilds all cataloged indexes from visible rowstore data before accepting queries. During normal execution, inserts, updates, and deletes maintain affected index entries incrementally.
+
+`db-txn` stores transaction state in a concurrent map and row visibility uses per-statement snapshots. The in-memory rowstore also uses per-table locks, so unrelated in-memory tables do not share one global row map lock.
 
 ## Maintenance
 
@@ -72,8 +76,8 @@ Index metadata is persisted in `catalog.meta`, but index contents are in memory.
 
 - Checkpointing skips WAL compaction if `operations.log` exceeds `DB_CHECKPOINT_MAX_WAL_BYTES`, avoiding a multi-GB in-memory decode under the writer lock.
 - Vacuum removes MVCC versions from rolled-back inserts, clears rolled-back deletes, and prunes committed-deleted versions no active transaction can see.
-- On-disk vacuum rewrites table files and rebuilds table indexes because row ids are positional.
-- Vacuum remains `O(N)` for table rewrite plus index rebuild. `DB_VACUUM_MIN_DEAD_ROWS` should be kept high enough to amortize this cost.
+- On-disk vacuum rewrites the vacuumed table file and reports removed row/version deltas for index cleanup.
+- Vacuum remains `O(N)` for the table rewrite, but normal compaction prunes affected index entries incrementally instead of rebuilding every index. `DB_VACUUM_MIN_DEAD_ROWS` should be kept high enough to amortize this cost.
 
 ## Crate Status
 
@@ -112,8 +116,8 @@ Scaffolding or utility crates not currently wired into `db-node serve`:
 
 Current behavior intentionally restricts deployment:
 
-- `DB_TLS_MODE=require` fails validation.
-- Supplying TLS cert or key paths fails validation.
-- Non-localhost binds fail validation.
+- `DB_TLS_MODE=require` requires both certificate and key paths.
+- Public binds require TLS.
+- Default `admin` credentials are only allowed for the exact default local bind.
 
-As a result, the current server should be treated as a localhost-only service until transport security is implemented.
+Even with TLS, this is still an early database implementation; expose it only in controlled development or test networks.

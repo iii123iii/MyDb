@@ -1,23 +1,3 @@
-use std::sync::Arc;
-
-use db_auth::Authenticator;
-use db_common::{DbError, Result, next_identifier};
-use db_coordinator::DatabaseCoordinator;
-use db_protocol::{
-    AuthResponse, AuthResult, ClientHello, ExecuteSql, ExecuteSqlBatch, InternalCatalogRequest,
-    InternalCatalogSnapshot, InternalExecuteSql, InternalPrepareResult, InternalPrepareSql,
-    InternalReplicateAck, InternalReplicateLog, PROTOCOL_VERSION_MAJOR, PROTOCOL_VERSION_MINOR,
-    Ping, Pong, ProtocolMessage, ResultBatchComplete, ResultChunk, ResultComplete, ResultMeta,
-    ServerHello,
-};
-use db_protocol_codec::read_frame;
-use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpStream;
-use tokio_rustls::TlsAcceptor;
-
-use crate::server::ServerConfig;
-use crate::wire::{write_message, write_protocol_error};
-
 pub(crate) async fn handle_client(
     stream: TcpStream,
     tls_acceptor: Option<TlsAcceptor>,
@@ -46,6 +26,8 @@ async fn handle_connection<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
+    db_observability::connection_opened();
+    let _connection_guard = ConnectionGuard;
     let (hello_header, hello_message) = read_frame(&mut stream).await?;
     let client_hello = match hello_message {
         ProtocolMessage::ClientHello(message) => message,
@@ -136,6 +118,7 @@ where
     )
     .await?;
 
+    let mut prepared_statements = HashMap::<u64, PreparedStatement>::new();
     loop {
         let (header, message) = read_frame(&mut stream).await?;
         if header.session_id != session_id {
@@ -160,48 +143,48 @@ where
             }
             ProtocolMessage::ExecuteSql(ExecuteSql { sql }) => {
                 let sql = sql.clone();
-                let coordinator = Arc::clone(&coordinator);
-                let result =
-                    match tokio::task::spawn_blocking(move || coordinator.execute_sql(&sql))
-                        .await
-                        .map_err(|error| {
-                        DbError::invalid_state(format!("query task join error: {error}"))
-                    })? {
-                        Ok(result) => result,
-                        Err(error) => {
-                            write_protocol_error(
-                                &mut stream,
-                                session_id,
-                                header.request_id,
-                                &error.message,
-                            )
-                            .await?;
-                            continue;
-                        }
-                    };
+                let started = std::time::Instant::now();
+                let result = match coordinator.execute_sql_async(&sql).await {
+                    Ok(result) => result,
+                    Err(error) => {
+                        db_observability::query_finished(
+                            started.elapsed().as_millis() as u64,
+                            false,
+                        );
+                        write_protocol_error(
+                            &mut stream,
+                            session_id,
+                            header.request_id,
+                            &error.message,
+                        )
+                        .await?;
+                        continue;
+                    }
+                };
+                db_observability::query_finished(started.elapsed().as_millis() as u64, true);
                 write_result_set(&mut stream, header.request_id, session_id, &result).await?;
             }
             ProtocolMessage::ExecuteSqlBatch(ExecuteSqlBatch { sql }) => {
                 let sql = sql.clone();
-                let coordinator = Arc::clone(&coordinator);
-                let results =
-                    match tokio::task::spawn_blocking(move || coordinator.execute_sql_batch(&sql))
-                        .await
-                        .map_err(|error| {
-                            DbError::invalid_state(format!("batch query task join error: {error}"))
-                        })? {
-                        Ok(results) => results,
-                        Err(error) => {
-                            write_protocol_error(
-                                &mut stream,
-                                session_id,
-                                header.request_id,
-                                &error.message,
-                            )
-                            .await?;
-                            continue;
-                        }
-                    };
+                let started = std::time::Instant::now();
+                let results = match coordinator.execute_sql_batch_async(&sql).await {
+                    Ok(results) => results,
+                    Err(error) => {
+                        db_observability::query_finished(
+                            started.elapsed().as_millis() as u64,
+                            false,
+                        );
+                        write_protocol_error(
+                            &mut stream,
+                            session_id,
+                            header.request_id,
+                            &error.message,
+                        )
+                        .await?;
+                        continue;
+                    }
+                };
+                db_observability::query_finished(started.elapsed().as_millis() as u64, true);
                 for result in &results {
                     write_result_set(&mut stream, header.request_id, session_id, result).await?;
                 }
@@ -215,17 +198,125 @@ where
                 )
                 .await?;
             }
+            ProtocolMessage::PrepareSql(PrepareSql { sql, .. }) => {
+                let statement_id =
+                    u64::from_be_bytes(next_identifier()[..8].try_into().expect("id length"));
+                let statement = match db_sql_parser::parse_sql(&sql) {
+                    Ok(statement) => statement,
+                    Err(error) => {
+                        write_protocol_error(
+                            &mut stream,
+                            session_id,
+                            header.request_id,
+                            &error.message,
+                        )
+                        .await?;
+                        continue;
+                    }
+                };
+                let parameter_count = statement.parameter_count();
+                let validation_statement =
+                    statement.bind_params(&vec![db_types::Value::Null; parameter_count])?;
+                let prepare = coordinator.validate_prepared_statement(&validation_statement);
+                match prepare {
+                    Ok(()) => {
+                        prepared_statements.insert(
+                            statement_id,
+                            PreparedStatement { original_sql: sql, statement, parameter_count },
+                        );
+                        write_message(
+                            &mut stream,
+                            header.request_id,
+                            session_id,
+                            ProtocolMessage::PrepareSqlResult(PrepareSqlResult {
+                                statement_id,
+                                parameters: Vec::new(),
+                                result_columns: Vec::new(),
+                            }),
+                        )
+                        .await?;
+                    }
+                    Err(error) => {
+                        write_protocol_error(
+                            &mut stream,
+                            session_id,
+                            header.request_id,
+                            &error.message,
+                        )
+                        .await?;
+                    }
+                }
+            }
+            ProtocolMessage::ExecutePrepared(ExecutePrepared { statement_id, params }) => {
+                let started = std::time::Instant::now();
+                let Some(prepared) = prepared_statements.get(&statement_id).cloned() else {
+                    db_observability::query_finished(started.elapsed().as_millis() as u64, false);
+                    write_protocol_error(
+                        &mut stream,
+                        session_id,
+                        header.request_id,
+                        "unknown prepared statement",
+                    )
+                    .await?;
+                    continue;
+                };
+                if params.len() != prepared.parameter_count {
+                    db_observability::query_finished(started.elapsed().as_millis() as u64, false);
+                    write_protocol_error(
+                        &mut stream,
+                        session_id,
+                        header.request_id,
+                        &format!(
+                            "prepared statement expects {} parameters but received {}",
+                            prepared.parameter_count,
+                            params.len()
+                        ),
+                    )
+                    .await?;
+                    continue;
+                }
+                let statement = prepared.statement.bind_params(&params)?;
+                let result = match coordinator
+                    .execute_prepared_statement_async(statement, &prepared.original_sql)
+                    .await
+                {
+                    Ok(result) => result,
+                    Err(error) => {
+                        db_observability::query_finished(
+                            started.elapsed().as_millis() as u64,
+                            false,
+                        );
+                        write_protocol_error(
+                            &mut stream,
+                            session_id,
+                            header.request_id,
+                            &error.message,
+                        )
+                        .await?;
+                        continue;
+                    }
+                };
+                db_observability::query_finished(started.elapsed().as_millis() as u64, true);
+                write_result_set(&mut stream, header.request_id, session_id, &result).await?;
+            }
+            ProtocolMessage::ClosePrepared(ClosePrepared { statement_id }) => {
+                prepared_statements.remove(&statement_id);
+                write_result_set(
+                    &mut stream,
+                    header.request_id,
+                    session_id,
+                    &db_types::ResultSet::empty(0),
+                )
+                .await?;
+            }
             ProtocolMessage::InternalExecuteSql(InternalExecuteSql { sql, distributed_txn_id }) => {
                 let sql = sql.clone();
-                let coordinator = Arc::clone(&coordinator);
-                let result = match tokio::task::spawn_blocking(move || match distributed_txn_id {
-                    Some(txn_id) => coordinator.execute_local_sql_with_distributed_id(&sql, txn_id),
-                    None => coordinator.execute_local_sql(&sql),
-                })
-                .await
-                .map_err(|error| {
-                    DbError::invalid_state(format!("internal query task join error: {error}"))
-                })? {
+                let result = match match distributed_txn_id {
+                    Some(txn_id) => {
+                        coordinator.execute_local_sql_with_distributed_id_async(&sql, txn_id).await
+                    }
+                    None => coordinator.execute_local_sql_async(&sql).await,
+                } {
                     Ok(result) => result,
                     Err(error) => {
                         write_protocol_error(
@@ -242,13 +333,7 @@ where
             }
             ProtocolMessage::InternalPrepareSql(InternalPrepareSql { sql }) => {
                 let sql = sql.clone();
-                let coordinator = Arc::clone(&coordinator);
-                let prepare =
-                    tokio::task::spawn_blocking(move || coordinator.prepare_local_sql(&sql))
-                        .await
-                        .map_err(|error| {
-                            DbError::invalid_state(format!("prepare task join error: {error}"))
-                        })?;
+                let prepare = coordinator.prepare_local_sql_async(&sql).await;
                 match prepare {
                     Ok(()) => {
                         write_message(
@@ -277,12 +362,7 @@ where
                 }
             }
             ProtocolMessage::InternalCatalogRequest(InternalCatalogRequest) => {
-                let coordinator = Arc::clone(&coordinator);
-                let snapshot = tokio::task::spawn_blocking(move || coordinator.catalog_snapshot())
-                    .await
-                    .map_err(|error| {
-                        DbError::invalid_state(format!("catalog task join error: {error}"))
-                    })??;
+                let snapshot = coordinator.catalog_snapshot()?;
                 write_message(
                     &mut stream,
                     header.request_id,
@@ -298,14 +378,7 @@ where
                 leader_id,
                 payload,
             }) => {
-                let coordinator = Arc::clone(&coordinator);
-                let result = tokio::task::spawn_blocking(move || {
-                    coordinator.apply_remote_replication(&table, leader_id, payload)
-                })
-                .await
-                .map_err(|error| {
-                    DbError::invalid_state(format!("replication task join error: {error}"))
-                })?;
+                let result = coordinator.apply_remote_replication(&table, leader_id, payload);
                 match result {
                     Ok(()) => {
                         write_message(
@@ -344,48 +417,4 @@ where
             }
         }
     }
-}
-
-async fn write_result_set<S>(
-    stream: &mut S,
-    request_id: [u8; 16],
-    session_id: [u8; 16],
-    result: &db_types::ResultSet,
-) -> Result<()>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    write_message(
-        stream,
-        request_id,
-        session_id,
-        ProtocolMessage::ResultMeta(ResultMeta { columns: result.columns.clone() }),
-    )
-    .await?;
-    write_message(
-        stream,
-        request_id,
-        session_id,
-        ProtocolMessage::ResultChunk(ResultChunk { rows: result.rows.clone() }),
-    )
-    .await?;
-    write_message(
-        stream,
-        request_id,
-        session_id,
-        ProtocolMessage::ResultComplete(ResultComplete { affected_rows: result.affected_rows }),
-    )
-    .await
-}
-
-fn validate_client_hello(hello: &ClientHello) -> Result<()> {
-    if hello.protocol_major != PROTOCOL_VERSION_MAJOR
-        || hello.protocol_minor != PROTOCOL_VERSION_MINOR
-    {
-        return Err(DbError::protocol(format!(
-            "client requested unsupported protocol version {}.{}",
-            hello.protocol_major, hello.protocol_minor
-        )));
-    }
-    Ok(())
 }

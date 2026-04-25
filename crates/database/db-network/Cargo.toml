@@ -12,7 +12,9 @@ db-coordinator = { path = "../db-coordinator" }
 db-config = { path = "../db-config" }
 db-protocol = { path = "../../shared/db-protocol" }
 db-protocol-codec = { path = "../../shared/db-protocol-codec" }
+db-sql-parser = { path = "../db-sql-parser" }
 db-types = { path = "../../shared/db-types" }
+db-observability = { path = "../db-observability" }
 rustls = "0.23"
 rustls-pemfile = "2.2"
 tokio.workspace = true

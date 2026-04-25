@@ -37,6 +37,9 @@ authors = ["OpenCode"]
 
 [workspace.dependencies]
 tokio = { version = "1.48.0", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+dashmap = "6.1.0"
+serde = { version = "1.0.228", features = ["derive"] }
+bincode = { version = "2.0.1", features = ["serde"] }
 
 [workspace.lints.clippy]
 dbg_macro = "deny"

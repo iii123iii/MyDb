@@ -14,6 +14,8 @@ fn users_table() -> TableDefinition {
             column_type: ColumnType::Integer,
             nullable: false,
         }],
+        column_defaults: vec![None],
+        primary_key: Vec::new(),
     }
 }
 

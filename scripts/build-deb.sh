@@ -3,15 +3,59 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSION="${VERSION:-0.1.0}"
+
+if ! command -v dpkg >/dev/null 2>&1; then
+    echo "error: dpkg is required to determine the Debian package architecture." >&2
+    echo "fix: run this script on Debian/Ubuntu/WSL, or install dpkg." >&2
+    exit 1
+fi
+
 ARCH="${ARCH:-$(dpkg --print-architecture)}"
 PKG_NAME="mydb"
-PKG_DIR="$ROOT_DIR/target/debian/${PKG_NAME}_${VERSION}_${ARCH}"
+if [ -z "${STAGING_ROOT:-}" ]; then
+    STAGING_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/mydb-deb.XXXXXXXXXX")"
+    CLEAN_STAGING_ROOT=1
+else
+    CLEAN_STAGING_ROOT=0
+fi
+PKG_DIR="$STAGING_ROOT/${PKG_NAME}_${VERSION}_${ARCH}"
 OUT_DIR="$ROOT_DIR/dist"
+
+cleanup() {
+    if [ "$CLEAN_STAGING_ROOT" -eq 1 ]; then
+        rm -rf "$STAGING_ROOT"
+    fi
+}
+trap cleanup EXIT
 
 cd "$ROOT_DIR"
 
 if ! command -v cargo >/dev/null 2>&1; then
     echo "error: cargo is required. Install a current Rust toolchain with rustup." >&2
+    exit 1
+fi
+
+if ! command -v cc >/dev/null 2>&1; then
+    echo "error: a C compiler named 'cc' is required by native Rust dependencies." >&2
+    echo "fix: on Debian/Ubuntu/WSL run: sudo apt update && sudo apt install -y build-essential cmake" >&2
+    exit 1
+fi
+
+if ! command -v c++ >/dev/null 2>&1; then
+    echo "error: a C++ compiler named 'c++' is required by native Rust dependencies." >&2
+    echo "fix: on Debian/Ubuntu/WSL run: sudo apt update && sudo apt install -y build-essential cmake" >&2
+    exit 1
+fi
+
+if ! command -v cmake >/dev/null 2>&1; then
+    echo "error: cmake is required by native Rust dependencies." >&2
+    echo "fix: on Debian/Ubuntu/WSL run: sudo apt update && sudo apt install -y build-essential cmake" >&2
+    exit 1
+fi
+
+if ! command -v dpkg-deb >/dev/null 2>&1; then
+    echo "error: dpkg-deb is required to build the .deb package." >&2
+    echo "fix: on Debian/Ubuntu/WSL run: sudo apt update && sudo apt install -y dpkg-dev" >&2
     exit 1
 fi
 
@@ -29,7 +73,6 @@ fi
 
 cargo build --release -p db-node
 
-rm -rf "$PKG_DIR"
 mkdir -p "$PKG_DIR/DEBIAN"
 mkdir -p "$PKG_DIR/usr/bin"
 mkdir -p "$PKG_DIR/etc/mydb"

@@ -12,6 +12,7 @@ db-config = { path = "../db-config" }
 db-coordinator = { path = "../db-coordinator" }
 db-network = { path = "../db-network" }
 db-observability = { path = "../db-observability" }
+rustyline = "15.0.0"
 tokio.workspace = true
 
 [lints]

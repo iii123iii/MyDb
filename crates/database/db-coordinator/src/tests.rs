@@ -284,13 +284,12 @@ fn distributed_inner_join_is_rejected_instead_of_single_shard_execution() {
         parse_sql("SELECT users.id FROM users INNER JOIN posts ON users.id = posts.user_id;")
             .expect("parse join");
 
-    let error = coordinator
-        .execute_statement(
-            statement,
-            "SELECT users.id FROM users INNER JOIN posts ON users.id = posts.user_id;",
-            true,
-        )
-        .expect_err("distributed join should be rejected");
+    let error = super::block_on_coordinator(coordinator.execute_statement(
+        statement,
+        "SELECT users.id FROM users INNER JOIN posts ON users.id = posts.user_id;",
+        true,
+    ))
+    .expect_err("distributed join should be rejected");
     assert!(error.to_string().contains("distributed INNER JOIN"));
 }
 

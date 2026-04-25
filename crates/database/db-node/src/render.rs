@@ -57,6 +57,7 @@ fn render_row(values: &[String], widths: &[usize]) -> String {
 
 fn render_value(value: &Value) -> String {
     match value {
+        Value::Parameter(index) => format!("${index}"),
         Value::Null => "NULL".to_string(),
         Value::SmallInt(value) => value.to_string(),
         Value::Integer(value) => value.to_string(),

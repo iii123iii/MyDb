@@ -1,9 +1,10 @@
-use db_types::ResultSet;
+use db_types::{ResultSet, Row};
 
 use crate::{
-    AuthRequest, AuthResponse, AuthResult, ClientHello, ErrorResponse, ExecuteSql, ExecuteSqlBatch,
-    InternalCatalogRequest, InternalCatalogSnapshot, InternalExecuteSql, InternalPrepareResult,
-    InternalPrepareSql, InternalReplicateAck, InternalReplicateLog, MessageType, Ping, Pong,
+    AuthRequest, AuthResponse, AuthResult, ClientHello, ClosePrepared, ErrorResponse,
+    ExecutePrepared, ExecuteSql, ExecuteSqlBatch, InternalCatalogRequest, InternalCatalogSnapshot,
+    InternalExecuteSql, InternalPrepareResult, InternalPrepareSql, InternalReplicateAck,
+    InternalReplicateLog, MessageType, Ping, Pong, PrepareSql, PrepareSqlResult,
     ResultBatchComplete, ResultChunk, ResultComplete, ResultMeta, ServerHello,
 };
 
@@ -18,6 +19,10 @@ pub enum ProtocolMessage {
     Pong(Pong),
     ExecuteSql(ExecuteSql),
     ExecuteSqlBatch(ExecuteSqlBatch),
+    PrepareSql(PrepareSql),
+    PrepareSqlResult(PrepareSqlResult),
+    ExecutePrepared(ExecutePrepared),
+    ClosePrepared(ClosePrepared),
     InternalExecuteSql(InternalExecuteSql),
     InternalPrepareSql(InternalPrepareSql),
     InternalPrepareResult(InternalPrepareResult),
@@ -44,6 +49,10 @@ impl ProtocolMessage {
             Self::Pong(_) => MessageType::Pong,
             Self::ExecuteSql(_) => MessageType::ExecuteSql,
             Self::ExecuteSqlBatch(_) => MessageType::ExecuteSqlBatch,
+            Self::PrepareSql(_) => MessageType::PrepareSql,
+            Self::PrepareSqlResult(_) => MessageType::PrepareSqlResult,
+            Self::ExecutePrepared(_) => MessageType::ExecutePrepared,
+            Self::ClosePrepared(_) => MessageType::ClosePrepared,
             Self::InternalExecuteSql(_) => MessageType::InternalExecuteSql,
             Self::InternalPrepareSql(_) => MessageType::InternalPrepareSql,
             Self::InternalPrepareResult(_) => MessageType::InternalPrepareResult,
@@ -61,9 +70,9 @@ impl ProtocolMessage {
 
     pub fn into_result_set(
         meta: ResultMeta,
-        chunk: ResultChunk,
+        rows: Vec<Row>,
         complete: ResultComplete,
     ) -> ResultSet {
-        ResultSet { columns: meta.columns, rows: chunk.rows, affected_rows: complete.affected_rows }
+        ResultSet { columns: meta.columns, rows, affected_rows: complete.affected_rows }
     }
 }

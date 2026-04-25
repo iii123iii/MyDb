@@ -5,6 +5,8 @@ use db_auth::Authenticator;
 use db_config::{MaintenanceConfig, NodeConfig};
 use db_coordinator::DatabaseCoordinator;
 use db_network::{DatabaseServer, ServerConfig};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
 pub(crate) async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
@@ -28,6 +30,7 @@ pub(crate) async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     coordinator.rebuild_all_indexes()?;
     let maintenance = config.maintenance.clone();
+    let metrics_addr = config.metrics_addr.clone();
     let maintenance_coordinator = coordinator.clone();
     let server = DatabaseServer::new(ServerConfig::from(config), auth, coordinator);
 
@@ -37,6 +40,7 @@ pub(crate) async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
+    let metrics_task = metrics_addr.map(|addr| tokio::spawn(run_metrics_server(addr)));
     let mut server_task = tokio::spawn(server.serve_until(shutdown_rx));
 
     tokio::select! {
@@ -52,6 +56,10 @@ pub(crate) async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if let Some(task) = maintenance_task {
+        task.abort();
+        let _ = task.await;
+    }
+    if let Some(task) = metrics_task {
         task.abort();
         let _ = task.await;
     }
@@ -75,9 +83,50 @@ async fn run_maintenance_loop(coordinator: DatabaseCoordinator, config: Maintena
         })
         .await
         {
-            Ok(Ok(_)) => {}
+            Ok(Ok(stats)) => {
+                db_observability::maintenance_finished(
+                    stats.checkpoint.before_bytes != stats.checkpoint.after_bytes,
+                    stats.vacuum.scanned_versions > 0,
+                );
+            }
             Ok(Err(error)) => eprintln!("maintenance error: {error}"),
             Err(error) => eprintln!("maintenance task join error: {error}"),
         }
+    }
+}
+
+async fn run_metrics_server(addr: String) {
+    let listener = match TcpListener::bind(&addr).await {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("metrics bind error: {error}");
+            return;
+        }
+    };
+    eprintln!("event=metrics_start bind_addr={addr}");
+    loop {
+        let Ok((mut stream, _)) = listener.accept().await else {
+            continue;
+        };
+        tokio::spawn(async move {
+            let mut buffer = [0_u8; 1024];
+            let bytes = match stream.read(&mut buffer).await {
+                Ok(bytes) => bytes,
+                Err(_) => return,
+            };
+            let request = String::from_utf8_lossy(&buffer[..bytes]);
+            let (status, body) = if request.starts_with("GET /health ") {
+                ("200 OK", db_observability::health_body().to_string())
+            } else if request.starts_with("GET /metrics ") {
+                ("200 OK", db_observability::metrics_body())
+            } else {
+                ("404 Not Found", "not found\n".to_string())
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes()).await;
+        });
     }
 }

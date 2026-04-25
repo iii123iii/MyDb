@@ -14,15 +14,19 @@ import {
   decodeResultChunk,
   decodeResultComplete,
   decodeResultMeta,
+  decodePrepareSqlResult,
   decodeServerHello,
   encodeAuthRequest,
+  encodeClosePrepared,
   encodeClientHello,
+  encodeExecutePrepared,
   encodeExecuteSql,
+  encodePrepareSql,
   nextIdentifier,
   writeFrame,
   type Frame,
 } from "./protocol.js";
-import { ResultSet } from "./types.js";
+import { ResultSet, type Row, type Value } from "./types.js";
 
 export interface TlsConfig {
   caCertPath: string;
@@ -139,6 +143,44 @@ export class Client {
     }
   }
 
+  async prepare(sql: string): Promise<bigint> {
+    const requestId = nextIdentifier();
+    await writeFrame(
+      this.stream,
+      { messageType: MessageType.PrepareSql, flags: 0, requestId, sessionId: this.sessionId },
+      encodePrepareSql(sql),
+    );
+    const { header, body } = await this.reader.readFrame();
+    this.expectRequestId(header.requestId, requestId, "unexpected prepare response request id");
+    if (header.messageType === MessageType.Error) {
+      throw new Error(decodeError(body));
+    }
+    if (header.messageType !== MessageType.PrepareSqlResult) {
+      throw new Error("expected prepare result");
+    }
+    return decodePrepareSqlResult(body);
+  }
+
+  async executePrepared(statementId: bigint, params: Value[]): Promise<ResultSet> {
+    const requestId = nextIdentifier();
+    await writeFrame(
+      this.stream,
+      { messageType: MessageType.ExecutePrepared, flags: 0, requestId, sessionId: this.sessionId },
+      encodeExecutePrepared(statementId, params),
+    );
+    return this.readResultSet(requestId);
+  }
+
+  async closePrepared(statementId: bigint): Promise<void> {
+    const requestId = nextIdentifier();
+    await writeFrame(
+      this.stream,
+      { messageType: MessageType.ClosePrepared, flags: 0, requestId, sessionId: this.sessionId },
+      encodeClosePrepared(statementId),
+    );
+    await this.readResultSet(requestId);
+  }
+
   private async handshake(username: string, password: string): Promise<Client> {
     const helloRequestId = nextIdentifier();
     await writeFrame(
@@ -208,26 +250,23 @@ export class Client {
 
   private async readResultSetAfterMeta(requestId: Buffer, meta: Frame): Promise<ResultSet> {
     const columns = decodeResultMeta(meta.body);
+    const rows: Row[] = [];
 
-    const chunk = await this.reader.readFrame();
-    this.expectRequestId(chunk.header.requestId, requestId, "unexpected result chunk request id");
-    if (chunk.header.messageType === MessageType.Error) {
-      throw new Error(decodeError(chunk.body));
+    while (true) {
+      const frame = await this.reader.readFrame();
+      this.expectRequestId(frame.header.requestId, requestId, "unexpected result frame request id");
+      if (frame.header.messageType === MessageType.Error) {
+        throw new Error(decodeError(frame.body));
+      }
+      if (frame.header.messageType === MessageType.ResultChunk) {
+        rows.push(...decodeResultChunk(frame.body));
+        continue;
+      }
+      if (frame.header.messageType === MessageType.ResultComplete) {
+        return new ResultSet(columns, rows, decodeResultComplete(frame.body));
+      }
+      throw new Error("expected result chunk or complete");
     }
-    if (chunk.header.messageType !== MessageType.ResultChunk) {
-      throw new Error("expected result chunk");
-    }
-    const rows = decodeResultChunk(chunk.body);
-
-    const complete = await this.reader.readFrame();
-    this.expectRequestId(complete.header.requestId, requestId, "unexpected result complete request id");
-    if (complete.header.messageType === MessageType.Error) {
-      throw new Error(decodeError(complete.body));
-    }
-    if (complete.header.messageType !== MessageType.ResultComplete) {
-      throw new Error("expected result complete");
-    }
-    return new ResultSet(columns, rows, decodeResultComplete(complete.body));
   }
 
   private expectRequestId(actual: Buffer, expected: Buffer, message: string): void {

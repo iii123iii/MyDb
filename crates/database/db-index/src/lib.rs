@@ -8,6 +8,7 @@ use db_types::Value;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum IndexKey {
+    Parameter(usize),
     Null,
     SmallInt(i16),
     Integer(i32),
@@ -27,6 +28,7 @@ pub enum IndexKey {
 impl From<&Value> for IndexKey {
     fn from(value: &Value) -> Self {
         match value {
+            Value::Parameter(v) => Self::Parameter(*v),
             Value::Null => Self::Null,
             Value::SmallInt(v) => Self::SmallInt(*v),
             Value::Integer(v) => Self::Integer(*v),
@@ -50,23 +52,25 @@ impl Ord for IndexKey {
         use IndexKey::*;
         let rank = |key: &IndexKey| match key {
             Null => 0,
-            SmallInt(_) => 1,
-            Integer(_) => 2,
-            BigInt(_) => 3,
-            Real(_) => 4,
-            Double(_) => 5,
-            Numeric(_) => 6,
-            Boolean(_) => 7,
-            Text(_) => 8,
-            Date(_) => 9,
-            Timestamp(_) => 10,
-            Binary(_) => 11,
-            Json(_) => 12,
-            Uuid(_) => 13,
+            Parameter(_) => 1,
+            SmallInt(_) => 2,
+            Integer(_) => 3,
+            BigInt(_) => 4,
+            Real(_) => 5,
+            Double(_) => 6,
+            Numeric(_) => 7,
+            Boolean(_) => 8,
+            Text(_) => 9,
+            Date(_) => 10,
+            Timestamp(_) => 11,
+            Binary(_) => 12,
+            Json(_) => 13,
+            Uuid(_) => 14,
         };
         match rank(self).cmp(&rank(other)) {
             Ordering::Equal => match (self, other) {
                 (Null, Null) => Ordering::Equal,
+                (Parameter(left), Parameter(right)) => left.cmp(right),
                 (SmallInt(left), SmallInt(right)) => left.cmp(right),
                 (Integer(left), Integer(right)) => left.cmp(right),
                 (BigInt(left), BigInt(right)) => left.cmp(right),
@@ -116,6 +120,24 @@ impl BTreeIndex {
         match row_ids.binary_search(&row_id) {
             Ok(_) => {}
             Err(index) => row_ids.insert(index, row_id),
+        }
+        Ok(())
+    }
+
+    pub fn remove(&self, key: &Value, row_id: u64) -> Result<()> {
+        let mut guard =
+            self.entries.write().map_err(|_| DbError::invalid_state("index lock poisoned"))?;
+        let key = IndexKey::from(key);
+        let should_remove_key = if let Some(row_ids) = guard.get_mut(&key) {
+            if let Ok(index) = row_ids.binary_search(&row_id) {
+                row_ids.remove(index);
+            }
+            row_ids.is_empty()
+        } else {
+            false
+        };
+        if should_remove_key {
+            guard.remove(&key);
         }
         Ok(())
     }

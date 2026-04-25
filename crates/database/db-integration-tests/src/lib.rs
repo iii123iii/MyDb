@@ -267,6 +267,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn client_reads_multi_chunk_empty_and_batch_results() {
+        let bind_addr = "127.0.0.1:4420".to_string();
+        let data_dir = temp_test_dir("db-multi-chunk");
+        let server = DatabaseServer::new(
+            ServerConfig {
+                bind_addr: bind_addr.clone(),
+                server_name: "db-test-node".to_string(),
+                tls: disabled_tls_config(),
+            },
+            Authenticator::new("admin", "admin"),
+            DatabaseCoordinator::with_storage(&data_dir).expect("coordinator with storage"),
+        );
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let server_task = tokio::spawn(server.serve_until(shutdown_rx));
+        let mut client = connect_with_retry(&bind_addr).await.expect("connect client");
+
+        client
+            .execute_sql("CREATE TABLE blobs (id INT NOT NULL, payload TEXT NOT NULL);")
+            .await
+            .expect("create blobs");
+        let payload = "x".repeat(3_000);
+        for id in 0..300 {
+            client
+                .execute_sql(format!("INSERT INTO blobs VALUES ({id}, '{payload}');"))
+                .await
+                .expect("insert blob");
+        }
+
+        let empty =
+            client.execute_sql("SELECT * FROM blobs WHERE id < 0;").await.expect("empty select");
+        assert_eq!(empty.rows.len(), 0);
+
+        let large = client
+            .execute_sql("SELECT payload FROM blobs ORDER BY id;")
+            .await
+            .expect("large select");
+        assert_eq!(large.rows.len(), 300);
+
+        let batch = client
+            .execute_sql_batch("SELECT payload FROM blobs ORDER BY id; SELECT COUNT(*) FROM blobs;")
+            .await
+            .expect("batch select");
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[0].rows.len(), 300);
+        assert_eq!(batch[1].rows[0].values[0], Value::BigInt(300));
+
+        let _ = shutdown_tx.send(());
+        server_task.await.expect("server join").expect("server result");
+        let _ = fs::remove_dir_all(&data_dir);
+    }
+
+    #[tokio::test]
     async fn node_can_forward_shard_targeted_work_to_another_node() {
         let node1_addr = "127.0.0.1:4414".to_string();
         let node2_addr = "127.0.0.1:4415".to_string();

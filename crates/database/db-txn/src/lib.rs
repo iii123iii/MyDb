@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 
-use db_common::{DbError, Result};
+use dashmap::DashMap;
+use db_common::Result;
 pub use db_mvcc::TxnState;
 use db_mvcc::{SYSTEM_TXN_ID, TxnId};
 
@@ -15,21 +15,17 @@ pub struct Transaction {
 #[derive(Debug, Default)]
 pub struct TransactionManager {
     next_id: AtomicU64,
-    states: Arc<Mutex<HashMap<TxnId, TxnState>>>,
+    states: DashMap<TxnId, TxnState>,
 }
 
 impl TransactionManager {
     pub fn new() -> Self {
-        Self { next_id: AtomicU64::new(1), states: Arc::new(Mutex::new(HashMap::new())) }
+        Self { next_id: AtomicU64::new(1), states: DashMap::new() }
     }
 
     pub fn begin(&self) -> Result<Transaction> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-        let mut states = self
-            .states
-            .lock()
-            .map_err(|_| DbError::invalid_state("transaction manager lock poisoned"))?;
-        states.insert(id, TxnState::Active);
+        self.states.insert(id, TxnState::Active);
         Ok(Transaction { id, state: TxnState::Active })
     }
 
@@ -46,57 +42,34 @@ impl TransactionManager {
             return Ok(TxnState::Committed);
         }
 
-        let states = self
-            .states
-            .lock()
-            .map_err(|_| DbError::invalid_state("transaction manager lock poisoned"))?;
-        Ok(states.get(&txn_id).copied().unwrap_or(TxnState::Committed))
+        Ok(self.states.get(&txn_id).map(|state| *state).unwrap_or(TxnState::Committed))
     }
 
     pub fn snapshot_states(&self) -> Result<HashMap<TxnId, TxnState>> {
-        let states = self
-            .states
-            .lock()
-            .map_err(|_| DbError::invalid_state("transaction manager lock poisoned"))?;
-        Ok(states.clone())
+        Ok(self.states.iter().map(|entry| (*entry.key(), *entry.value())).collect())
     }
 
     pub fn active_transaction_count(&self) -> Result<usize> {
-        let states = self
-            .states
-            .lock()
-            .map_err(|_| DbError::invalid_state("transaction manager lock poisoned"))?;
-        Ok(states.values().filter(|state| matches!(state, TxnState::Active)).count())
+        Ok(self.states.iter().filter(|entry| matches!(*entry.value(), TxnState::Active)).count())
     }
 
     pub fn oldest_active_txn_id(&self) -> Result<Option<TxnId>> {
-        let states = self
+        Ok(self
             .states
-            .lock()
-            .map_err(|_| DbError::invalid_state("transaction manager lock poisoned"))?;
-        Ok(states
             .iter()
-            .filter(|(_, state)| matches!(state, TxnState::Active))
-            .map(|(txn_id, _)| *txn_id)
+            .filter(|entry| matches!(*entry.value(), TxnState::Active))
+            .map(|entry| *entry.key())
             .min())
     }
 
     pub fn compact_finished_states(&self) -> Result<usize> {
-        let mut states = self
-            .states
-            .lock()
-            .map_err(|_| DbError::invalid_state("transaction manager lock poisoned"))?;
-        let before = states.len();
-        states.retain(|_, state| matches!(state, TxnState::Active));
-        Ok(before - states.len())
+        let before = self.states.len();
+        self.states.retain(|_, state| matches!(state, TxnState::Active));
+        Ok(before - self.states.len())
     }
 
     fn finish(&self, txn: Transaction, state: TxnState) -> Result<Transaction> {
-        let mut states = self
-            .states
-            .lock()
-            .map_err(|_| DbError::invalid_state("transaction manager lock poisoned"))?;
-        states.insert(txn.id, state);
+        self.states.insert(txn.id, state);
         Ok(Transaction { id: txn.id, state })
     }
 }

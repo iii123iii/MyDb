@@ -6,6 +6,7 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+dashmap.workspace = true
 db-common = { path = "../../shared/db-common" }
 db-mvcc = { path = "../db-mvcc" }
 

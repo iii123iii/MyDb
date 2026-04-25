@@ -4,8 +4,8 @@ import type { Duplex } from "node:stream";
 import { ColumnType, type ColumnSchema, type Row, type Value } from "./types.js";
 
 const MAGIC = Buffer.from("DBX1", "ascii");
-const VERSION_MAJOR = 0;
-const VERSION_MINOR = 1;
+const VERSION_MAJOR = 2;
+const VERSION_MINOR = 0;
 const HEADER_LENGTH = 60;
 
 export enum MessageType {
@@ -23,6 +23,10 @@ export enum MessageType {
   Error = 12,
   ExecuteSqlBatch = 20,
   ResultBatchComplete = 21,
+  PrepareSql = 22,
+  PrepareSqlResult = 23,
+  ExecutePrepared = 24,
+  ClosePrepared = 25,
 }
 
 export interface FrameHeader {
@@ -55,6 +59,26 @@ export function encodeAuthRequest(username: string, password: string): Buffer {
 
 export function encodeExecuteSql(sql: string): Buffer {
   return encodeString(sql);
+}
+
+export function encodePrepareSql(sql: string): Buffer {
+  return Buffer.concat([Buffer.from([0]), encodeString(sql)]);
+}
+
+export function encodeExecutePrepared(statementId: bigint, params: Value[]): Buffer {
+  const id = Buffer.allocUnsafe(8);
+  id.writeBigUInt64BE(statementId, 0);
+  return Buffer.concat([id, encodeRow(params)]);
+}
+
+export function encodeClosePrepared(statementId: bigint): Buffer {
+  const id = Buffer.allocUnsafe(8);
+  id.writeBigUInt64BE(statementId, 0);
+  return id;
+}
+
+export function decodePrepareSqlResult(body: Buffer): bigint {
+  return body.readBigUInt64BE(0);
 }
 
 export function writeFrame(stream: Duplex, header: FrameHeader, body: Buffer): Promise<void> {
@@ -278,6 +302,37 @@ export function decodeResultComplete(body: Buffer): bigint {
 
 export function decodeResultBatchComplete(body: Buffer): number {
   return body.readUInt32BE(0);
+}
+
+function encodeRow(values: Value[]): Buffer {
+  const count = Buffer.allocUnsafe(4);
+  count.writeUInt32BE(values.length, 0);
+  const parts: Buffer[] = [count];
+  for (const value of values) {
+    if (value === null) {
+      parts.push(Buffer.from([0]));
+    } else if (typeof value === "boolean") {
+      parts.push(Buffer.from([3, value ? 1 : 0]));
+    } else if (typeof value === "bigint") {
+      const buffer = Buffer.allocUnsafe(9);
+      buffer[0] = 2;
+      buffer.writeBigInt64BE(value, 1);
+      parts.push(buffer);
+    } else if (typeof value === "number") {
+      const buffer = Buffer.allocUnsafe(5);
+      buffer[0] = 1;
+      buffer.writeInt32BE(value, 1);
+      parts.push(buffer);
+    } else if (Buffer.isBuffer(value)) {
+      const length = Buffer.allocUnsafe(5);
+      length[0] = 11;
+      length.writeUInt32BE(value.length, 1);
+      parts.push(length, value);
+    } else {
+      parts.push(Buffer.from([4]), encodeString(value));
+    }
+  }
+  return Buffer.concat(parts);
 }
 
 function encodeString(value: string): Buffer {

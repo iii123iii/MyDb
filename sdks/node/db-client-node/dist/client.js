@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { once } from "node:events";
 import { connect as connectTcp } from "node:net";
 import { connect as connectTls } from "node:tls";
-import { FrameReader, MessageType, decodeAuthResponse, decodeAuthResult, decodeError, decodeResultBatchComplete, decodeResultChunk, decodeResultComplete, decodeResultMeta, decodeServerHello, encodeAuthRequest, encodeClientHello, encodeExecuteSql, nextIdentifier, writeFrame, } from "./protocol.js";
+import { FrameReader, MessageType, decodeAuthResponse, decodeAuthResult, decodeError, decodeResultBatchComplete, decodeResultChunk, decodeResultComplete, decodeResultMeta, decodePrepareSqlResult, decodeServerHello, encodeAuthRequest, encodeClosePrepared, encodeClientHello, encodeExecutePrepared, encodeExecuteSql, encodePrepareSql, nextIdentifier, writeFrame, } from "./protocol.js";
 import { ResultSet } from "./types.js";
 export class Client {
     stream;
@@ -85,6 +85,29 @@ export class Client {
             results.push(await this.readResultSetAfterMeta(requestId, frame));
         }
     }
+    async prepare(sql) {
+        const requestId = nextIdentifier();
+        await writeFrame(this.stream, { messageType: MessageType.PrepareSql, flags: 0, requestId, sessionId: this.sessionId }, encodePrepareSql(sql));
+        const { header, body } = await this.reader.readFrame();
+        this.expectRequestId(header.requestId, requestId, "unexpected prepare response request id");
+        if (header.messageType === MessageType.Error) {
+            throw new Error(decodeError(body));
+        }
+        if (header.messageType !== MessageType.PrepareSqlResult) {
+            throw new Error("expected prepare result");
+        }
+        return decodePrepareSqlResult(body);
+    }
+    async executePrepared(statementId, params) {
+        const requestId = nextIdentifier();
+        await writeFrame(this.stream, { messageType: MessageType.ExecutePrepared, flags: 0, requestId, sessionId: this.sessionId }, encodeExecutePrepared(statementId, params));
+        return this.readResultSet(requestId);
+    }
+    async closePrepared(statementId) {
+        const requestId = nextIdentifier();
+        await writeFrame(this.stream, { messageType: MessageType.ClosePrepared, flags: 0, requestId, sessionId: this.sessionId }, encodeClosePrepared(statementId));
+        await this.readResultSet(requestId);
+    }
     async handshake(username, password) {
         const helloRequestId = nextIdentifier();
         await writeFrame(this.stream, {
@@ -140,24 +163,22 @@ export class Client {
     }
     async readResultSetAfterMeta(requestId, meta) {
         const columns = decodeResultMeta(meta.body);
-        const chunk = await this.reader.readFrame();
-        this.expectRequestId(chunk.header.requestId, requestId, "unexpected result chunk request id");
-        if (chunk.header.messageType === MessageType.Error) {
-            throw new Error(decodeError(chunk.body));
+        const rows = [];
+        while (true) {
+            const frame = await this.reader.readFrame();
+            this.expectRequestId(frame.header.requestId, requestId, "unexpected result frame request id");
+            if (frame.header.messageType === MessageType.Error) {
+                throw new Error(decodeError(frame.body));
+            }
+            if (frame.header.messageType === MessageType.ResultChunk) {
+                rows.push(...decodeResultChunk(frame.body));
+                continue;
+            }
+            if (frame.header.messageType === MessageType.ResultComplete) {
+                return new ResultSet(columns, rows, decodeResultComplete(frame.body));
+            }
+            throw new Error("expected result chunk or complete");
         }
-        if (chunk.header.messageType !== MessageType.ResultChunk) {
-            throw new Error("expected result chunk");
-        }
-        const rows = decodeResultChunk(chunk.body);
-        const complete = await this.reader.readFrame();
-        this.expectRequestId(complete.header.requestId, requestId, "unexpected result complete request id");
-        if (complete.header.messageType === MessageType.Error) {
-            throw new Error(decodeError(complete.body));
-        }
-        if (complete.header.messageType !== MessageType.ResultComplete) {
-            throw new Error("expected result complete");
-        }
-        return new ResultSet(columns, rows, decodeResultComplete(complete.body));
     }
     expectRequestId(actual, expected, message) {
         if (!actual.equals(expected)) {

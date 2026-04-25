@@ -1,6 +1,6 @@
 import { type Socket } from "node:net";
 import { type TLSSocket } from "node:tls";
-import { ResultSet } from "./types.js";
+import { ResultSet, type Value } from "./types.js";
 export interface TlsConfig {
     caCertPath: string;
     serverName?: string;
@@ -21,6 +21,9 @@ export declare class Client {
     ping(payload: string): Promise<string>;
     executeSql(sql: string): Promise<ResultSet>;
     executeSqlBatch(sql: string): Promise<ResultSet[]>;
+    prepare(sql: string): Promise<bigint>;
+    executePrepared(statementId: bigint, params: Value[]): Promise<ResultSet>;
+    closePrepared(statementId: bigint): Promise<void>;
     private handshake;
     private readResultSet;
     private readResultSetAfterMeta;

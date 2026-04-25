@@ -3,6 +3,7 @@ use db_config::TlsMode;
 
 use crate::cli::{Command, parse_cli_args, parse_tls_mode};
 use crate::render::render_result_set;
+use crate::shell::{ShellDirective, parse_shell_directive, starts_supported_sql_statement};
 
 #[test]
 fn shell_command_parses_execute_mode() {
@@ -80,4 +81,30 @@ fn shell_command_parses_tls_options() {
         }
         Command::Serve => panic!("expected shell command"),
     }
+}
+
+#[test]
+fn shell_directives_work_from_any_prompt_state() {
+    assert_eq!(parse_shell_directive("\\q"), Some(ShellDirective::Quit));
+    assert_eq!(parse_shell_directive("quit"), Some(ShellDirective::Quit));
+    assert_eq!(parse_shell_directive("\\help"), Some(ShellDirective::Help));
+    assert_eq!(parse_shell_directive("\\r"), Some(ShellDirective::Reset));
+    assert_eq!(parse_shell_directive("\\reset"), Some(ShellDirective::Reset));
+    assert_eq!(parse_shell_directive("\\clear"), Some(ShellDirective::ClearTerminal));
+    assert_eq!(parse_shell_directive("\\cls"), Some(ShellDirective::ClearTerminal));
+    assert_eq!(parse_shell_directive("clear"), Some(ShellDirective::ClearTerminal));
+    assert_eq!(parse_shell_directive("cls"), Some(ShellDirective::ClearTerminal));
+    assert_eq!(parse_shell_directive("SELECT * FROM users;"), None);
+}
+
+#[test]
+fn shell_recognizes_supported_sql_statement_starters() {
+    assert!(starts_supported_sql_statement("select * from users"));
+    assert!(starts_supported_sql_statement("  CREATE TABLE users (id INT)"));
+    assert!(starts_supported_sql_statement("INSERT INTO users VALUES (1)"));
+    assert!(starts_supported_sql_statement("update users set id = 2"));
+    assert!(starts_supported_sql_statement("DELETE FROM users"));
+    assert!(starts_supported_sql_statement("DROP TABLE users"));
+    assert!(!starts_supported_sql_statement("SELCT * FROM users"));
+    assert!(!starts_supported_sql_statement("\\unknown"));
 }

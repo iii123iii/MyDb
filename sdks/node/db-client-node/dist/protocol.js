@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 const MAGIC = Buffer.from("DBX1", "ascii");
-const VERSION_MAJOR = 0;
-const VERSION_MINOR = 1;
+const VERSION_MAJOR = 2;
+const VERSION_MINOR = 0;
 const HEADER_LENGTH = 60;
 export var MessageType;
 (function (MessageType) {
@@ -19,6 +19,10 @@ export var MessageType;
     MessageType[MessageType["Error"] = 12] = "Error";
     MessageType[MessageType["ExecuteSqlBatch"] = 20] = "ExecuteSqlBatch";
     MessageType[MessageType["ResultBatchComplete"] = 21] = "ResultBatchComplete";
+    MessageType[MessageType["PrepareSql"] = 22] = "PrepareSql";
+    MessageType[MessageType["PrepareSqlResult"] = 23] = "PrepareSqlResult";
+    MessageType[MessageType["ExecutePrepared"] = 24] = "ExecutePrepared";
+    MessageType[MessageType["ClosePrepared"] = 25] = "ClosePrepared";
 })(MessageType || (MessageType = {}));
 export function nextIdentifier() {
     return Buffer.from(randomUUID().replaceAll("-", ""), "hex");
@@ -35,6 +39,22 @@ export function encodeAuthRequest(username, password) {
 }
 export function encodeExecuteSql(sql) {
     return encodeString(sql);
+}
+export function encodePrepareSql(sql) {
+    return Buffer.concat([Buffer.from([0]), encodeString(sql)]);
+}
+export function encodeExecutePrepared(statementId, params) {
+    const id = Buffer.allocUnsafe(8);
+    id.writeBigUInt64BE(statementId, 0);
+    return Buffer.concat([id, encodeRow(params)]);
+}
+export function encodeClosePrepared(statementId) {
+    const id = Buffer.allocUnsafe(8);
+    id.writeBigUInt64BE(statementId, 0);
+    return id;
+}
+export function decodePrepareSqlResult(body) {
+    return body.readBigUInt64BE(0);
 }
 export function writeFrame(stream, header, body) {
     const frame = Buffer.allocUnsafe(HEADER_LENGTH + body.length);
@@ -241,6 +261,41 @@ export function decodeResultComplete(body) {
 }
 export function decodeResultBatchComplete(body) {
     return body.readUInt32BE(0);
+}
+function encodeRow(values) {
+    const count = Buffer.allocUnsafe(4);
+    count.writeUInt32BE(values.length, 0);
+    const parts = [count];
+    for (const value of values) {
+        if (value === null) {
+            parts.push(Buffer.from([0]));
+        }
+        else if (typeof value === "boolean") {
+            parts.push(Buffer.from([3, value ? 1 : 0]));
+        }
+        else if (typeof value === "bigint") {
+            const buffer = Buffer.allocUnsafe(9);
+            buffer[0] = 2;
+            buffer.writeBigInt64BE(value, 1);
+            parts.push(buffer);
+        }
+        else if (typeof value === "number") {
+            const buffer = Buffer.allocUnsafe(5);
+            buffer[0] = 1;
+            buffer.writeInt32BE(value, 1);
+            parts.push(buffer);
+        }
+        else if (Buffer.isBuffer(value)) {
+            const length = Buffer.allocUnsafe(5);
+            length[0] = 11;
+            length.writeUInt32BE(value.length, 1);
+            parts.push(length, value);
+        }
+        else {
+            parts.push(Buffer.from([4]), encodeString(value));
+        }
+    }
+    return Buffer.concat(parts);
 }
 function encodeString(value) {
     const raw = Buffer.from(value, "utf8");

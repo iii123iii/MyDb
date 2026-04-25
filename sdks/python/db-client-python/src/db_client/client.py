@@ -15,15 +15,19 @@ from .protocol import (
     decode_result_batch_complete,
     decode_result_complete,
     decode_result_meta,
+    decode_prepare_sql_result,
     decode_server_hello,
     encode_auth_request,
+    encode_close_prepared,
     encode_client_hello,
+    encode_execute_prepared,
     encode_execute_sql,
+    encode_prepare_sql,
     next_identifier,
     read_frame,
     write_frame,
 )
-from .types import ResultSet
+from .types import ResultSet, Value
 
 
 @dataclass(slots=True)
@@ -124,27 +128,7 @@ class Client:
             encode_execute_sql(sql),
         )
 
-        meta_header, meta_body = read_frame(self._stream)
-        if meta_header.request_id != request_id:
-            raise ValueError("unexpected result metadata request id")
-        if meta_header.message_type == MessageType.ERROR:
-            raise ValueError(decode_error(meta_body))
-        columns = decode_result_meta(meta_body)
-
-        chunk_header, chunk_body = read_frame(self._stream)
-        if chunk_header.request_id != request_id:
-            raise ValueError("unexpected result chunk request id")
-        if chunk_header.message_type == MessageType.ERROR:
-            raise ValueError(decode_error(chunk_body))
-        rows = decode_result_chunk(chunk_body)
-
-        complete_header, complete_body = read_frame(self._stream)
-        if complete_header.request_id != request_id:
-            raise ValueError("unexpected result complete request id")
-        if complete_header.message_type == MessageType.ERROR:
-            raise ValueError(decode_error(complete_body))
-        affected_rows = decode_result_complete(complete_body)
-        return ResultSet(columns=columns, rows=rows, affected_rows=affected_rows)
+        return self._read_result_set(request_id)
 
     def execute_sql_batch(self, sql: str) -> list[ResultSet]:
         request_id = next_identifier()
@@ -168,26 +152,69 @@ class Client:
                 return results
             if header.message_type != MessageType.RESULT_META:
                 raise ValueError("expected batch result metadata")
-            columns = decode_result_meta(body)
+            results.append(self._read_result_set_after_meta(request_id, body))
 
-            chunk_header, chunk_body = read_frame(self._stream)
-            if chunk_header.request_id != request_id:
-                raise ValueError("unexpected batch result chunk request id")
-            if chunk_header.message_type == MessageType.ERROR:
-                raise ValueError(decode_error(chunk_body))
-            if chunk_header.message_type != MessageType.RESULT_CHUNK:
-                raise ValueError("expected batch result chunk")
-            rows = decode_result_chunk(chunk_body)
+    def prepare(self, sql: str) -> int:
+        request_id = next_identifier()
+        write_frame(
+            self._stream,
+            FrameHeader(MessageType.PREPARE_SQL, 0, request_id, self._session_id),
+            encode_prepare_sql(sql),
+        )
+        header, body = read_frame(self._stream)
+        if header.request_id != request_id:
+            raise ValueError("unexpected prepare response request id")
+        if header.message_type == MessageType.ERROR:
+            raise ValueError(decode_error(body))
+        if header.message_type != MessageType.PREPARE_SQL_RESULT:
+            raise ValueError("expected prepare result")
+        return decode_prepare_sql_result(body)
 
-            complete_header, complete_body = read_frame(self._stream)
-            if complete_header.request_id != request_id:
-                raise ValueError("unexpected batch result complete request id")
-            if complete_header.message_type == MessageType.ERROR:
-                raise ValueError(decode_error(complete_body))
-            if complete_header.message_type != MessageType.RESULT_COMPLETE:
-                raise ValueError("expected batch result complete")
-            affected_rows = decode_result_complete(complete_body)
-            results.append(ResultSet(columns=columns, rows=rows, affected_rows=affected_rows))
+    def execute_prepared(self, statement_id: int, params: list[Value]) -> ResultSet:
+        request_id = next_identifier()
+        write_frame(
+            self._stream,
+            FrameHeader(MessageType.EXECUTE_PREPARED, 0, request_id, self._session_id),
+            encode_execute_prepared(statement_id, params),
+        )
+        return self._read_result_set(request_id)
+
+    def close_prepared(self, statement_id: int) -> None:
+        request_id = next_identifier()
+        write_frame(
+            self._stream,
+            FrameHeader(MessageType.CLOSE_PREPARED, 0, request_id, self._session_id),
+            encode_close_prepared(statement_id),
+        )
+        self._read_result_set(request_id)
+
+    def _read_result_set(self, request_id: bytes) -> ResultSet:
+        meta_header, meta_body = read_frame(self._stream)
+        if meta_header.request_id != request_id:
+            raise ValueError("unexpected result metadata request id")
+        if meta_header.message_type == MessageType.ERROR:
+            raise ValueError(decode_error(meta_body))
+        return self._read_result_set_after_meta(request_id, meta_body)
+
+    def _read_result_set_after_meta(self, request_id: bytes, meta_body: bytes) -> ResultSet:
+        columns = decode_result_meta(meta_body)
+        rows = []
+        while True:
+            header, body = read_frame(self._stream)
+            if header.request_id != request_id:
+                raise ValueError("unexpected result frame request id")
+            if header.message_type == MessageType.ERROR:
+                raise ValueError(decode_error(body))
+            if header.message_type == MessageType.RESULT_CHUNK:
+                rows.extend(decode_result_chunk(body))
+                continue
+            if header.message_type == MessageType.RESULT_COMPLETE:
+                return ResultSet(
+                    columns=columns,
+                    rows=rows,
+                    affected_rows=decode_result_complete(body),
+                )
+            raise ValueError("expected result chunk or complete")
 
 
 def _split_addr(addr: str) -> tuple[str, int]:

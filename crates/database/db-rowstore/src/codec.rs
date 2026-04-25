@@ -10,6 +10,9 @@ fn serialize_row(row: &Row) -> Vec<u8> {
     out.extend_from_slice(&(row.values.len() as u32).to_be_bytes());
     for value in &row.values {
         match value {
+            Value::Parameter(_) => {
+                unreachable!("unbound parameter cannot be stored as a row value")
+            }
             Value::Null => out.push(0),
             Value::SmallInt(inner) => {
                 out.push(5);

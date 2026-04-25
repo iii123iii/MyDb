@@ -13,10 +13,33 @@ for row in result.rows:
     print(row.values)
 
 results = client.execute_sql_batch("""
-CREATE TABLE events (id INT NOT NULL, name TEXT NOT NULL);
+CREATE TABLE events (id INT PRIMARY KEY, name TEXT NOT NULL);
 INSERT INTO events VALUES (1, 'start'), (2, 'stop');
+INSERT INTO events VALUES (2, 'restart') ON CONFLICT DO NOTHING;
+SELECT name, COUNT(*) FROM events GROUP BY name HAVING COUNT(*) >= 1 ORDER BY name;
+UPDATE events SET name = lower(name) WHERE id = 1 RETURNING id, name;
 SELECT * FROM events ORDER BY id;
+DROP TABLE IF EXISTS old_events;
 """)
 print(results[-1].rows)
+
+statement_id = client.prepare("SELECT name FROM events WHERE id = $1;")
+prepared = client.execute_prepared(statement_id, [1])
+print(prepared.first().values if prepared.first() else None)
+client.close_prepared(statement_id)
+
 client.close()
+```
+
+Prepared parameters are sent as typed values and are bound by the server before planning; the client does not interpolate values into SQL strings.
+
+## TLS
+
+```python
+client = Client.connect(
+    "127.0.0.1:4400",
+    username="admin",
+    password="admin",
+    tls=TlsConfig(ca_cert_path="./certs/ca.pem", server_name="db-node"),
+)
 ```

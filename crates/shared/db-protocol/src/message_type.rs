@@ -22,6 +22,10 @@ pub enum MessageType {
     InternalReplicateAck = 19,
     ExecuteSqlBatch = 20,
     ResultBatchComplete = 21,
+    PrepareSql = 22,
+    PrepareSqlResult = 23,
+    ExecutePrepared = 24,
+    ClosePrepared = 25,
 }
 
 impl MessageType {
@@ -48,6 +52,10 @@ impl MessageType {
             19 => Self::InternalReplicateAck,
             20 => Self::ExecuteSqlBatch,
             21 => Self::ResultBatchComplete,
+            22 => Self::PrepareSql,
+            23 => Self::PrepareSqlResult,
+            24 => Self::ExecutePrepared,
+            25 => Self::ClosePrepared,
             _ => return None,
         })
     }

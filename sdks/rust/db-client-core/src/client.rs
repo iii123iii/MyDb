@@ -2,13 +2,14 @@ use std::sync::Arc;
 
 use db_common::{DbError, Result, next_identifier};
 use db_protocol::{
-    AuthRequest, ClientHello, ExecuteSql, ExecuteSqlBatch, FrameHeader, InternalCatalogRequest,
-    InternalCatalogSnapshot, InternalExecuteSql, InternalPrepareResult, InternalPrepareSql,
-    InternalReplicateAck, InternalReplicateLog, MessageType, PROTOCOL_VERSION_MAJOR,
-    PROTOCOL_VERSION_MINOR, Ping, ProtocolMessage,
+    AuthRequest, ClientHello, ClosePrepared, ExecutePrepared, ExecuteSql, ExecuteSqlBatch,
+    FrameHeader, InternalCatalogRequest, InternalCatalogSnapshot, InternalExecuteSql,
+    InternalPrepareResult, InternalPrepareSql, InternalReplicateAck, InternalReplicateLog,
+    MessageType, PROTOCOL_VERSION_MAJOR, PROTOCOL_VERSION_MINOR, Ping, PrepareSql, ProtocolMessage,
 };
 use db_protocol_codec::{read_frame, write_frame};
 use db_types::ResultSet;
+use db_types::Value;
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
@@ -169,35 +170,46 @@ impl ClientCore {
                     return Ok(results);
                 }
                 ProtocolMessage::ResultMeta(meta) => {
-                    let (chunk_header, chunk_message) = read_frame(&mut self.stream).await?;
-                    if chunk_header.request_id != header.request_id
-                        || chunk_header.session_id != self.session_id
-                    {
-                        return Err(DbError::protocol("unexpected batch result chunk frame"));
-                    }
-                    let chunk = match chunk_message {
-                        ProtocolMessage::ResultChunk(chunk) => chunk,
-                        ProtocolMessage::Error(error) => return Err(DbError::query(error.message)),
-                        _ => return Err(DbError::protocol("expected batch result chunk frame")),
-                    };
-
-                    let (complete_header, complete_message) = read_frame(&mut self.stream).await?;
-                    if complete_header.request_id != header.request_id
-                        || complete_header.session_id != self.session_id
-                    {
-                        return Err(DbError::protocol("unexpected batch result complete frame"));
-                    }
-                    let complete = match complete_message {
-                        ProtocolMessage::ResultComplete(complete) => complete,
-                        ProtocolMessage::Error(error) => return Err(DbError::query(error.message)),
-                        _ => return Err(DbError::protocol("expected batch result complete frame")),
-                    };
-                    results.push(ProtocolMessage::into_result_set(meta, chunk, complete));
+                    results.push(self.read_result_set_after_meta(header.request_id, meta).await?);
                 }
                 ProtocolMessage::Error(error) => return Err(DbError::query(error.message)),
                 _ => return Err(DbError::protocol("expected batch result metadata frame")),
             }
         }
+    }
+
+    pub async fn prepare_sql(&mut self, sql: impl Into<String>) -> Result<u64> {
+        let header = self.header(MessageType::PrepareSql);
+        let message = ProtocolMessage::PrepareSql(PrepareSql { name: None, sql: sql.into() });
+        write_frame(&mut self.stream, &header, &message).await?;
+
+        let (response_header, response) = read_frame(&mut self.stream).await?;
+        match response {
+            ProtocolMessage::PrepareSqlResult(result)
+                if response_header.request_id == header.request_id
+                    && response_header.session_id == self.session_id =>
+            {
+                Ok(result.statement_id)
+            }
+            ProtocolMessage::Error(error) => Err(DbError::query(error.message)),
+            _ => Err(DbError::protocol("expected prepare result frame")),
+        }
+    }
+
+    pub async fn execute_prepared(
+        &mut self,
+        statement_id: u64,
+        params: Vec<Value>,
+    ) -> Result<ResultSet> {
+        let header = self.header(MessageType::ExecutePrepared);
+        let message = ProtocolMessage::ExecutePrepared(ExecutePrepared { statement_id, params });
+        self.execute_request(header, message).await
+    }
+
+    pub async fn close_prepared(&mut self, statement_id: u64) -> Result<()> {
+        let header = self.header(MessageType::ClosePrepared);
+        let message = ProtocolMessage::ClosePrepared(ClosePrepared { statement_id });
+        self.execute_request(header, message).await.map(|_| ())
     }
 
     pub async fn execute_internal_sql(&mut self, sql: impl Into<String>) -> Result<ResultSet> {
@@ -304,30 +316,31 @@ impl ClientCore {
             _ => return Err(DbError::protocol("expected result metadata frame")),
         };
 
-        let (chunk_header, chunk_message) = read_frame(&mut self.stream).await?;
-        let chunk = match chunk_message {
-            ProtocolMessage::ResultChunk(chunk)
-                if chunk_header.request_id == header.request_id
-                    && chunk_header.session_id == self.session_id =>
-            {
-                chunk
-            }
-            ProtocolMessage::Error(error) => return Err(DbError::query(error.message)),
-            _ => return Err(DbError::protocol("expected result chunk frame")),
-        };
+        self.read_result_set_after_meta(header.request_id, meta).await
+    }
 
-        let (complete_header, complete_message) = read_frame(&mut self.stream).await?;
-        let complete = match complete_message {
-            ProtocolMessage::ResultComplete(complete)
-                if complete_header.request_id == header.request_id
-                    && complete_header.session_id == self.session_id =>
+    async fn read_result_set_after_meta(
+        &mut self,
+        request_id: [u8; 16],
+        meta: db_protocol::ResultMeta,
+    ) -> Result<ResultSet> {
+        let mut rows = Vec::new();
+        loop {
+            let (response_header, response) = read_frame(&mut self.stream).await?;
+            if response_header.request_id != request_id
+                || response_header.session_id != self.session_id
             {
-                complete
+                return Err(DbError::protocol("unexpected result frame"));
             }
-            ProtocolMessage::Error(error) => return Err(DbError::query(error.message)),
-            _ => return Err(DbError::protocol("expected result completion frame")),
-        };
-        Ok(ProtocolMessage::into_result_set(meta, chunk, complete))
+            match response {
+                ProtocolMessage::ResultChunk(chunk) => rows.extend(chunk.rows),
+                ProtocolMessage::ResultComplete(complete) => {
+                    return Ok(ProtocolMessage::into_result_set(meta, rows, complete));
+                }
+                ProtocolMessage::Error(error) => return Err(DbError::query(error.message)),
+                _ => return Err(DbError::protocol("expected result chunk or completion frame")),
+            }
+        }
     }
 
     fn header(&self, message_type: MessageType) -> FrameHeader {

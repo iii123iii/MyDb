@@ -2,17 +2,18 @@
 
 ## Current Deployment Envelope
 
-This build is deployable as a localhost-only service.
+This build is primarily intended for local development and controlled test deployments.
 
-It is not ready for direct public exposure because:
+Network exposure rules:
 
-- TLS transport is not implemented.
-- The server rejects non-localhost bind addresses.
+- Localhost binds work with or without TLS.
+- Public or cross-host binds require `DB_TLS_MODE=require` plus certificate and key paths.
+- The default `admin`/`admin` credentials are allowed only for the exact default local bind.
 
-That means the safe deployment shape today is:
+The safest deployment shape today is:
 
 - Run `mydb serve` from the Debian package, or `db-node serve` from a direct development build.
-- Bind to `127.0.0.1:4400` or another localhost port.
+- Bind to `127.0.0.1:4400` or another localhost port unless you are deliberately testing TLS.
 - Use the shell or another local process on the same machine to connect.
 
 ## Debian Package
@@ -119,6 +120,27 @@ nohup ./db-node serve > /var/log/db-node.log 2>&1 &
 ./db-node shell --addr 127.0.0.1:4400 --username app --password change-me
 ```
 
+### TLS Test Deployment
+
+For cross-host testing, configure TLS on the server:
+
+```bash
+export DB_BIND_ADDR=0.0.0.0:4400
+export DB_TLS_MODE=require
+export DB_TLS_CERT_PATH=/opt/db-node/certs/server.pem
+export DB_TLS_KEY_PATH=/opt/db-node/certs/server-key.pem
+export DB_USERNAME=app
+export DB_PASSWORD=change-me
+./db-node serve
+```
+
+Connect with a CA certificate:
+
+```bash
+./db-node shell --addr HOST:4400 --username app --password change-me \
+  --tls-mode require --tls-ca-cert-path /opt/db-node/certs/ca.pem --tls-server-name db-node
+```
+
 ## Direct Deployment on Windows
 
 ### Required
@@ -173,10 +195,9 @@ The repository includes a `Dockerfile` and `docker-compose.example.yml`.
 
 Important limitation:
 
-- Because `db-node` rejects non-localhost binds, normal Docker port publishing is not a good fit for this build.
-- The provided compose example therefore uses Linux `host` networking so the process can still bind `127.0.0.1` on the host.
-- This is mainly useful on Linux hosts.
-- It is not a practical remote-serving option on Windows Docker hosts with the current implementation.
+- Plaintext Docker port publishing is not accepted for public binds.
+- For remote Docker access, run with TLS enabled and provide certificate/key paths inside the container.
+- The provided compose example uses Linux `host` networking for the localhost development case.
 
 ### Build the Image
 
@@ -206,6 +227,6 @@ cargo run -p db-node -- shell --addr 127.0.0.1:4400
 ## Not Yet Suitable For
 
 - Internet-facing deployment
-- Cross-host client access
-- TLS termination inside the application
-- Multi-node clustering through the main server binary
+- Production cross-host client access
+- Production-grade TLS/certificate operations
+- Production multi-node clustering through the main server binary
