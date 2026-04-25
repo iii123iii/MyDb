@@ -8,6 +8,7 @@ authors.workspace = true
 [dependencies]
 db-auth = { path = "../db-auth" }
 db-client-rust = { path = "../../../sdks/rust/db-client-rust" }
+db-common = { path = "../../shared/db-common" }
 db-config = { path = "../db-config" }
 db-coordinator = { path = "../db-coordinator" }
 db-network = { path = "../db-network" }

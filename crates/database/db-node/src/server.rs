@@ -2,7 +2,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use db_auth::Authenticator;
-use db_config::{MaintenanceConfig, NodeConfig};
+use db_config::{
+    IndexDurabilityMode, MaintenanceConfig, NodeConfig, StorageConfig, WalOversizePolicy,
+};
 use db_coordinator::DatabaseCoordinator;
 use db_network::{DatabaseServer, ServerConfig};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -21,22 +23,28 @@ pub(crate) async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         Authenticator::new(config.username.clone(), config.password.clone())
     };
-    let coordinator = DatabaseCoordinator::with_storage_and_topology(
+    let recovery_started = std::time::Instant::now();
+    let index_dir = config.storage.index_dir.as_ref().map(Path::new).map(Path::to_path_buf);
+    let index_snapshots_enabled = config.storage.index_durability == IndexDurabilityMode::Snapshot;
+    let coordinator = DatabaseCoordinator::with_storage_and_topology_and_index_dir(
         Path::new(&config.data_dir),
         config.node_id,
         cluster_nodes,
         config.username.clone(),
         config.password.clone(),
+        index_dir,
+        index_snapshots_enabled,
     )?;
-    coordinator.rebuild_all_indexes()?;
+    db_observability::recovery_observed(recovery_started.elapsed().as_millis() as u64);
     let maintenance = config.maintenance.clone();
+    let storage = config.storage.clone();
     let metrics_addr = config.metrics_addr.clone();
     let maintenance_coordinator = coordinator.clone();
     let server = DatabaseServer::new(ServerConfig::from(config), auth, coordinator);
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let maintenance_task = if maintenance.enabled {
-        Some(tokio::spawn(run_maintenance_loop(maintenance_coordinator, maintenance)))
+        Some(tokio::spawn(run_maintenance_loop(maintenance_coordinator, maintenance, storage)))
     } else {
         None
     };
@@ -67,19 +75,46 @@ pub(crate) async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-async fn run_maintenance_loop(coordinator: DatabaseCoordinator, config: MaintenanceConfig) {
-    let interval_secs = config.checkpoint_interval_secs.min(config.vacuum_interval_secs).max(1);
+async fn run_maintenance_loop(
+    coordinator: DatabaseCoordinator,
+    config: MaintenanceConfig,
+    storage: StorageConfig,
+) {
+    let interval_secs = config
+        .checkpoint_interval_secs
+        .min(config.vacuum_interval_secs)
+        .min(storage.index_checkpoint_interval_secs)
+        .max(1);
     let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
     loop {
         interval.tick().await;
         let coordinator = coordinator.clone();
         let config = config.clone();
         match tokio::task::spawn_blocking(move || {
-            coordinator.run_maintenance_once(
-                config.checkpoint_wal_bytes,
-                config.checkpoint_max_wal_bytes,
-                config.vacuum_min_dead_rows,
-            )
+            let wal_bytes = coordinator.wal_bytes().unwrap_or(0);
+            let oversized = wal_bytes > config.checkpoint_max_wal_bytes;
+            db_observability::storage_observed(wal_bytes, oversized);
+            if oversized {
+                eprintln!(
+                    "event=wal_oversize wal_bytes={} max_wal_bytes={} policy={:?}",
+                    wal_bytes, config.checkpoint_max_wal_bytes, config.wal_oversize_policy
+                );
+            }
+            let max_wal_bytes = match config.wal_oversize_policy {
+                WalOversizePolicy::Force => u64::MAX,
+                WalOversizePolicy::Skip | WalOversizePolicy::Warn => {
+                    config.checkpoint_max_wal_bytes
+                }
+            };
+            let checkpoint_started = std::time::Instant::now();
+            let checkpoint =
+                coordinator.run_checkpoint_once(config.checkpoint_wal_bytes, max_wal_bytes)?;
+            db_observability::checkpoint_observed(checkpoint_started.elapsed().as_millis() as u64);
+            let vacuum_started = std::time::Instant::now();
+            let mut stats = coordinator.run_vacuum_once(config.vacuum_min_dead_rows)?;
+            db_observability::vacuum_observed(vacuum_started.elapsed().as_millis() as u64);
+            stats.checkpoint = checkpoint;
+            Ok::<_, db_common::DbError>(stats)
         })
         .await
         {

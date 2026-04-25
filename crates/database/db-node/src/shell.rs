@@ -121,7 +121,7 @@ pub(crate) async fn run_shell(config: ShellConfig) -> Result<(), Box<dyn std::er
         let starts_new_statement = statement.trim().is_empty();
         if starts_new_statement && !starts_supported_sql_statement(&trimmed) {
             eprintln!(
-                "Unrecognized input. SQL must start with SELECT, CREATE, INSERT, UPDATE, DELETE, DROP, ALTER, BEGIN, COMMIT, ROLLBACK, EXPLAIN, or SHOW."
+                "Unrecognized input. SQL must start with SELECT, CREATE, INSERT, UPDATE, DELETE, DROP, ALTER, BEGIN, COMMIT, ROLLBACK, EXPLAIN, SHOW, CHECKPOINT, VACUUM, or BACKUP."
             );
             continue;
         }
@@ -214,6 +214,9 @@ pub(crate) fn starts_supported_sql_statement(input: &str) -> bool {
             | "ROLLBACK"
             | "EXPLAIN"
             | "SHOW"
+            | "CHECKPOINT"
+            | "VACUUM"
+            | "BACKUP"
     )
 }
 

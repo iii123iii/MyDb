@@ -68,6 +68,14 @@ impl DatabaseCoordinator {
                 Ok(())
             }
             Statement::Analyze { table: None } => Ok(()),
+            Statement::Checkpoint
+            | Statement::Vacuum
+            | Statement::BackupStart { .. }
+            | Statement::BackupStatus
+            | Statement::BackupFinish
+            | Statement::ShowStorageStatus
+            | Statement::ShowReplicationStatus
+            | Statement::ShowCompatibility => Ok(()),
             Statement::AdvancedQuery(_)
             | Statement::AdvancedInsert(_)
             | Statement::AdvancedUpdate(_)

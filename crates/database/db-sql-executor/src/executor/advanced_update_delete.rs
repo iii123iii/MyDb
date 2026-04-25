@@ -34,6 +34,7 @@ impl SqlExecutor {
             updates.truncate(limit);
         }
         self.validate_unique_update_batch(&definition, &updates, txn)?;
+        self.mark_table_indexes_dirty(&definition)?;
         let replacements = self.rowstore.replace_rows_txn_detailed(
             &definition,
             txn,
@@ -104,6 +105,7 @@ impl SqlExecutor {
             rows.truncate(ast_usize(limit.clone())?);
         }
         let row_ids = rows.iter().map(|(row_id, _)| *row_id).collect::<Vec<_>>();
+        self.mark_table_indexes_dirty(&definition)?;
         let affected_rows = self.rowstore.delete_row_ids_txn(
             &definition,
             txn,

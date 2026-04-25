@@ -5,6 +5,9 @@ impl DatabaseCoordinator {
         sql: &str,
         persist: bool,
     ) -> Result<ResultSet> {
+        if let Some(result) = self.execute_admin_statement(&statement)? {
+            return Ok(result);
+        }
         if let Statement::CreateTable { .. }
         | Statement::CreateIndex { .. }
         | Statement::DropTable { .. } = &statement

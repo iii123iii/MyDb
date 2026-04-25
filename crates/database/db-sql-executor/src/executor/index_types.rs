@@ -3,6 +3,22 @@ pub struct IndexRebuildStats {
     pub rows_indexed: usize,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IndexRecoveryStats {
+    pub format_version: u32,
+    pub snapshots_loaded: usize,
+    pub snapshots_persisted: usize,
+    pub pending_dirty_indexes: usize,
+    pub dirty_marker_rebuilds: usize,
+    pub index_checkpoints: usize,
+    pub fallback_rebuilds: usize,
+    pub rows_indexed: usize,
+    pub errors: usize,
+    pub bytes_loaded: u64,
+    pub bytes_persisted: u64,
+    pub mode: String,
+}
+
 fn index_bound(bound: &RangeBound) -> IndexRangeBound {
     IndexRangeBound { key: IndexKey::from(&bound.value), inclusive: bound.inclusive }
 }

@@ -81,6 +81,7 @@ impl SqlExecutor {
                                 &new_row.values,
                                 txn,
                             )?;
+                            self.mark_table_indexes_dirty(&definition)?;
                             let replacements = self.rowstore.replace_rows_txn_detailed(
                                 &definition,
                                 txn,
@@ -118,6 +119,7 @@ impl SqlExecutor {
                 }
             }
             self.validate_unique_constraints(&definition, None, &values, txn)?;
+            self.mark_table_indexes_dirty(&definition)?;
             let row_id = self.rowstore.insert_txn(&definition, values.clone(), txn)?;
             self.insert_indexes(&definition, row_id, txn)?;
             affected_rows += 1;

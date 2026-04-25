@@ -34,6 +34,17 @@ fn describe_plan(plan: &PhysicalPlan) -> String {
             .as_ref()
             .map(|table| format!("SHOW INDEXES {table}"))
             .unwrap_or_else(|| "SHOW INDEXES".to_string()),
+        PhysicalPlan::Checkpoint => "CHECKPOINT".to_string(),
+        PhysicalPlan::Vacuum => "VACUUM".to_string(),
+        PhysicalPlan::BackupStart { path } => path
+            .as_ref()
+            .map(|path| format!("BACKUP START {path}"))
+            .unwrap_or_else(|| "BACKUP START".to_string()),
+        PhysicalPlan::BackupStatus => "BACKUP STATUS".to_string(),
+        PhysicalPlan::BackupFinish => "BACKUP FINISH".to_string(),
+        PhysicalPlan::ShowStorageStatus => "SHOW STORAGE STATUS".to_string(),
+        PhysicalPlan::ShowReplicationStatus => "SHOW REPLICATION STATUS".to_string(),
+        PhysicalPlan::ShowCompatibility => "SHOW COMPATIBILITY".to_string(),
         PhysicalPlan::AdvancedQuery(_) => "ADVANCED QUERY".to_string(),
         PhysicalPlan::AdvancedInsert(_) => "ADVANCED INSERT".to_string(),
         PhysicalPlan::AdvancedUpdate(_) => "ADVANCED UPDATE".to_string(),

@@ -1,10 +1,29 @@
 impl SqlExecutor {
     pub fn new(catalog: Catalog, rowstore: RowStore) -> Self {
+        Self::with_index_dir(catalog, rowstore, None)
+    }
+
+    pub fn with_persistent_indexes(
+        catalog: Catalog,
+        rowstore: RowStore,
+        index_dir: impl Into<PathBuf>,
+    ) -> Self {
+        Self::with_index_dir(catalog, rowstore, Some(index_dir.into()))
+    }
+
+    fn with_index_dir(catalog: Catalog, rowstore: RowStore, index_dir: Option<PathBuf>) -> Self {
         Self {
             catalog,
             rowstore,
             indexes: Arc::new(RwLock::new(HashMap::new())),
+            dirty_indexes: Arc::new(RwLock::new(HashSet::new())),
             transactions: Arc::new(TransactionManager::new()),
+            index_dir: index_dir.map(Arc::new),
+            index_recovery: Arc::new(RwLock::new(IndexRecoveryStats {
+                format_version: INDEX_SNAPSHOT_FORMAT_VERSION,
+                mode: "memory".to_string(),
+                ..IndexRecoveryStats::default()
+            })),
         }
     }
 
@@ -78,6 +97,7 @@ impl SqlExecutor {
                 let old_definition = self.catalog.get_table(&table)?;
                 let fill_value = default_value.clone().unwrap_or(db_types::Value::Null);
                 let updated = self.catalog.alter_table_add_column(&table, column, default_value)?;
+                self.mark_table_indexes_dirty(&updated)?;
                 self.rowstore.add_column_txn(&old_definition, &updated, fill_value, txn)?;
                 self.rebuild_table_indexes(&updated, txn)?;
                 Ok(ResultSet::empty(0))
@@ -93,6 +113,7 @@ impl SqlExecutor {
                     return Ok(ResultSet::empty(0));
                 };
                 let updated = self.catalog.alter_table_drop_column(&table, &column, if_exists)?;
+                self.mark_table_indexes_dirty(&old_definition)?;
                 self.rowstore.drop_column_txn(&old_definition, column_index, txn)?;
                 self.rebuild_table_indexes(&updated, txn)?;
                 Ok(ResultSet::empty(0))
@@ -100,6 +121,7 @@ impl SqlExecutor {
             PhysicalPlan::AlterTableRenameColumn { table, old_column, new_column } => {
                 let updated =
                     self.catalog.alter_table_rename_column(&table, &old_column, &new_column)?;
+                self.mark_table_indexes_dirty(&updated)?;
                 self.rebuild_table_indexes(&updated, txn)?;
                 Ok(ResultSet::empty(0))
             }
@@ -107,6 +129,7 @@ impl SqlExecutor {
                 let definition = self.catalog.get_table(&table)?;
                 let values = normalize_insert_values(&definition, columns.as_deref(), values)?;
                 self.validate_unique_constraints(&definition, None, &values, txn)?;
+                self.mark_table_indexes_dirty(&definition)?;
                 let row_id = self.rowstore.insert_txn(&definition, values, txn)?;
                 self.insert_indexes(&definition, row_id, txn)?;
                 self.catalog.adjust_table_row_count(&definition.name, 1)?;
@@ -118,6 +141,7 @@ impl SqlExecutor {
                 for values in rows {
                     let values = normalize_insert_values(&definition, columns.as_deref(), values)?;
                     self.validate_unique_constraints(&definition, None, &values, txn)?;
+                    self.mark_table_indexes_dirty(&definition)?;
                     let row_id = self.rowstore.insert_txn(&definition, values, txn)?;
                     self.insert_indexes(&definition, row_id, txn)?;
                     self.catalog.adjust_table_row_count(&definition.name, 1)?;
@@ -156,6 +180,7 @@ impl SqlExecutor {
                     })
                     .collect::<Result<Vec<_>>>()?;
                 self.validate_unique_update_batch(&definition, &updates, txn)?;
+                self.mark_table_indexes_dirty(&definition)?;
                 let replacements = self.rowstore.replace_rows_txn_detailed(
                     &definition,
                     txn,
@@ -199,6 +224,7 @@ impl SqlExecutor {
                     };
                 let affected_rows = match (access, residual_filter.as_ref()) {
                     (_, Some(_filter)) => {
+                        self.mark_table_indexes_dirty(&definition)?;
                         let row_ids =
                             removed_rows.iter().map(|(row_id, _)| *row_id).collect::<Vec<_>>();
                         self.rowstore.delete_row_ids_txn(
@@ -209,12 +235,16 @@ impl SqlExecutor {
                         )?
                     }
                     (access, None) => match &access {
-                        TableAccess::FullScan { .. } => self.rowstore.delete_all_txn(
-                            &definition,
-                            txn,
-                            Some(&self.transactions),
-                        )?,
+                        TableAccess::FullScan { .. } => {
+                            self.mark_table_indexes_dirty(&definition)?;
+                            self.rowstore.delete_all_txn(
+                                &definition,
+                                txn,
+                                Some(&self.transactions),
+                            )?
+                        }
                         _ => {
+                            self.mark_table_indexes_dirty(&definition)?;
                             let row_ids =
                                 removed_rows.iter().map(|(row_id, _)| *row_id).collect::<Vec<_>>();
                             self.rowstore.delete_row_ids_txn(
@@ -245,6 +275,16 @@ impl SqlExecutor {
             PhysicalPlan::ShowTables => self.show_tables(),
             PhysicalPlan::ShowSchema { table } => self.show_schema(&table),
             PhysicalPlan::ShowIndexes { table } => self.show_indexes(table.as_deref()),
+            PhysicalPlan::Checkpoint
+            | PhysicalPlan::Vacuum
+            | PhysicalPlan::BackupStart { .. }
+            | PhysicalPlan::BackupStatus
+            | PhysicalPlan::BackupFinish
+            | PhysicalPlan::ShowStorageStatus
+            | PhysicalPlan::ShowReplicationStatus
+            | PhysicalPlan::ShowCompatibility => Err(DbError::query(
+                "administrative statement must execute through the database coordinator",
+            )),
             PhysicalPlan::AdvancedQuery(query) => self.execute_ast_query(&query, txn),
             PhysicalPlan::AdvancedInsert(insert) => self.execute_ast_insert(&insert, txn),
             PhysicalPlan::AdvancedUpdate(update) => self.execute_ast_update(&update, txn),

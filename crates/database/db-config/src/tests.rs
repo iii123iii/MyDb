@@ -69,6 +69,8 @@ fn parses_maintenance_config_with_defaults_and_overrides() {
         "DB_CHECKPOINT_INTERVAL_SECS" => Some("5".to_string()),
         "DB_CHECKPOINT_WAL_BYTES" => Some("1024".to_string()),
         "DB_CHECKPOINT_MAX_WAL_BYTES" => Some("2048".to_string()),
+        "DB_MAINTENANCE_WORK_BUDGET_ROWS" => Some("13".to_string()),
+        "DB_WAL_OVERSIZE_POLICY" => Some("force".to_string()),
         "DB_VACUUM_INTERVAL_SECS" => Some("7".to_string()),
         "DB_VACUUM_MIN_DEAD_ROWS" => Some("9".to_string()),
         _ => None,
@@ -77,6 +79,42 @@ fn parses_maintenance_config_with_defaults_and_overrides() {
     assert_eq!(config.maintenance.checkpoint_interval_secs, 5);
     assert_eq!(config.maintenance.checkpoint_wal_bytes, 1024);
     assert_eq!(config.maintenance.checkpoint_max_wal_bytes, 2048);
+    assert_eq!(config.maintenance.maintenance_work_budget_rows, 13);
+    assert_eq!(config.maintenance.wal_oversize_policy, crate::WalOversizePolicy::Force);
     assert_eq!(config.maintenance.vacuum_interval_secs, 7);
     assert_eq!(config.maintenance.vacuum_min_dead_rows, 9);
+}
+
+#[test]
+fn parses_index_storage_config() {
+    let defaults = NodeConfig::from_env_values(|_| None);
+    assert_eq!(defaults.storage.index_durability, crate::IndexDurabilityMode::Snapshot);
+    assert_eq!(defaults.storage.index_checkpoint_interval_secs, 60);
+    assert_eq!(defaults.storage.index_max_replay_bytes, 268_435_456);
+
+    let config = NodeConfig::from_env_values(|key| match key {
+        "DB_INDEX_DURABILITY" => Some("memory".to_string()),
+        "DB_INDEX_DIR" => Some("custom-indexes".to_string()),
+        "DB_INDEX_CHECKPOINT_INTERVAL_SECS" => Some("11".to_string()),
+        "DB_INDEX_MAX_REPLAY_BYTES" => Some("22".to_string()),
+        _ => None,
+    });
+    assert_eq!(config.storage.index_durability, crate::IndexDurabilityMode::Memory);
+    assert_eq!(config.storage.index_dir.as_deref(), Some("custom-indexes"));
+    assert_eq!(config.storage.index_checkpoint_interval_secs, 11);
+    assert_eq!(config.storage.index_max_replay_bytes, 22);
+}
+
+#[test]
+fn validates_tls_client_auth_requires_ca() {
+    let config = NodeConfig::from_env_values(|key| match key {
+        "DB_TLS_MODE" => Some("require".to_string()),
+        "DB_TLS_CERT_PATH" => Some("server.crt".to_string()),
+        "DB_TLS_KEY_PATH" => Some("server.key".to_string()),
+        "DB_TLS_CLIENT_AUTH" => Some("require".to_string()),
+        _ => None,
+    });
+
+    let error = config.validate().expect_err("client auth should require CA path");
+    assert!(error.message.contains("DB_TLS_CA_CERT_PATH"));
 }

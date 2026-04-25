@@ -38,7 +38,15 @@ fn statement_parameter_count(statement: &Statement) -> usize {
         | Statement::Rollback
         | Statement::ShowTables
         | Statement::ShowSchema { .. }
-        | Statement::ShowIndexes { .. } => 0,
+        | Statement::ShowIndexes { .. }
+        | Statement::Checkpoint
+        | Statement::Vacuum
+        | Statement::BackupStart { .. }
+        | Statement::BackupStatus
+        | Statement::BackupFinish
+        | Statement::ShowStorageStatus
+        | Statement::ShowReplicationStatus
+        | Statement::ShowCompatibility => 0,
     }
 }
 
@@ -151,6 +159,14 @@ fn bind_statement(statement: &Statement, params: &[Value]) -> Result<Statement> 
         Statement::ShowTables => Statement::ShowTables,
         Statement::ShowSchema { table } => Statement::ShowSchema { table: table.clone() },
         Statement::ShowIndexes { table } => Statement::ShowIndexes { table: table.clone() },
+        Statement::Checkpoint => Statement::Checkpoint,
+        Statement::Vacuum => Statement::Vacuum,
+        Statement::BackupStart { path } => Statement::BackupStart { path: path.clone() },
+        Statement::BackupStatus => Statement::BackupStatus,
+        Statement::BackupFinish => Statement::BackupFinish,
+        Statement::ShowStorageStatus => Statement::ShowStorageStatus,
+        Statement::ShowReplicationStatus => Statement::ShowReplicationStatus,
+        Statement::ShowCompatibility => Statement::ShowCompatibility,
         Statement::AdvancedQuery(query) => Statement::AdvancedQuery(query.clone()),
         Statement::AdvancedInsert(insert) => Statement::AdvancedInsert(insert.clone()),
         Statement::AdvancedUpdate(update) => Statement::AdvancedUpdate(update.clone()),

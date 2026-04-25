@@ -80,6 +80,16 @@ pub enum PhysicalPlan {
     ShowIndexes {
         table: Option<String>,
     },
+    Checkpoint,
+    Vacuum,
+    BackupStart {
+        path: Option<String>,
+    },
+    BackupStatus,
+    BackupFinish,
+    ShowStorageStatus,
+    ShowReplicationStatus,
+    ShowCompatibility,
     AdvancedQuery(Box<sqlparser::ast::Query>),
     AdvancedInsert(Box<sqlparser::ast::Insert>),
     AdvancedUpdate(Box<sqlparser::ast::Update>),

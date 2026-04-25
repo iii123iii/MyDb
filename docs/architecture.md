@@ -16,7 +16,7 @@ The server startup path is:
 3. Initialize minimal observability logging.
 4. Build an `Authenticator` from configured credentials.
 5. Build a `DatabaseCoordinator` with on-disk storage rooted at `DB_DATA_DIR`.
-6. Rebuild persisted index definitions into in-memory index structures before serving traffic.
+6. Load persisted index snapshots, falling back to per-index rebuilds for missing or invalid snapshots.
 7. Start `DatabaseServer` and accept TCP connections until shutdown.
 8. Optionally start a localhost-only metrics and health HTTP listener when `DB_METRICS_ADDR` is set.
 
@@ -47,6 +47,8 @@ Files created under `DB_DATA_DIR`:
 - `catalog.meta`: table definitions persisted by `db-catalog`.
 - `operations.log`: write-ahead log written by `db-wal`.
 - `tables/*.pages`: page-backed table files written by `db-rowstore` through `db-buffer`.
+- `indexes/*.idx`: checksummed B-tree index snapshots written by `db-index`.
+- `indexes/*.dirty`: small dirty markers showing that a snapshot must not be trusted until the next index checkpoint.
 
 Recovery behavior:
 
@@ -54,8 +56,10 @@ Recovery behavior:
 - If the row store is persistent, existing page files are treated as the source of table data.
 - The WAL loader tolerates a torn tail and returns only committed statements.
 - Page recovery applies committed page after-images and uncommitted before-images.
+- Index recovery loads checksummed index snapshots after page recovery and falls back to rebuilding individual indexes from visible rowstore data when snapshots are missing, dirty-marked, corrupt, or incompatible.
 - WAL checkpointing compacts `operations.log` after page files are durable, preserving latest distributed transaction state records.
 - Checkpointing takes an exclusive coordinator maintenance lock, so writers can see latency spikes during WAL compaction.
+- Disk artifacts report explicit development format versions through `SHOW COMPATIBILITY`. Stable cross-build compatibility is still not guaranteed until a future stable format declaration.
 
 ## Query Path
 
@@ -71,20 +75,26 @@ SQL handling flows through these stages:
 8. `db-txn` and `db-mvcc` provide transaction ids and row visibility rules.
 9. `db-observability` records query and maintenance counters that feed the optional metrics endpoint.
 
-Index metadata is persisted in `catalog.meta`, but index contents are in memory. On startup, after page recovery and catalog reconciliation, the coordinator rebuilds all cataloged indexes from visible rowstore data before accepting queries. During normal execution, inserts, updates, and deletes maintain affected index entries incrementally.
+Index metadata is persisted in `catalog.meta`, and index contents are snapshotted under `DB_DATA_DIR/indexes` when index durability is enabled. Normal inserts, updates, and deletes maintain affected in-memory index entries incrementally and write tiny dirty markers before table mutations. Full index snapshots are written only by index checkpoint paths: explicit `CHECKPOINT`, background maintenance, startup fallback rebuild, vacuum rebuild, and `BACKUP START`.
 
 `db-txn` stores transaction state in a concurrent map and row visibility uses per-statement snapshots. The in-memory rowstore also uses per-table locks, so unrelated in-memory tables do not share one global row map lock.
 
-When metrics are enabled, the HTTP listener serves `GET /health` with a simple `ok` response and `GET /metrics` with process counters such as connections, query totals, query errors, total query latency, checkpoints, and vacuums.
+When metrics are enabled, the HTTP listener serves `GET /health` with a simple `ok` response and `GET /metrics` with process counters such as connections, query totals, query errors, total query latency, checkpoints, vacuums, WAL bytes, recovery latency, index load/rebuild latency, index recovery errors, and backups.
 
 ## Maintenance
 
 `db-node serve` starts a background maintenance loop when `DB_MAINTENANCE_ENABLED=true`.
 
 - Checkpointing skips WAL compaction if `operations.log` exceeds `DB_CHECKPOINT_MAX_WAL_BYTES`, avoiding a multi-GB in-memory decode under the writer lock.
+- `DB_WAL_OVERSIZE_POLICY=force` allows operators to force checkpoint compaction above that cap; `skip` and `warn` preserve the latency-protection behavior.
 - Vacuum removes MVCC versions from rolled-back inserts, clears rolled-back deletes, and prunes committed-deleted versions no active transaction can see.
 - On-disk vacuum rewrites the vacuumed table file and reports removed row/version deltas for index cleanup.
 - Vacuum remains `O(N)` for the table rewrite, but normal compaction prunes affected index entries incrementally instead of rebuilding every index. `DB_VACUUM_MIN_DEAD_ROWS` should be kept high enough to amortize this cost.
+- Index checkpointing writes full snapshots only for dirty indexes, then removes their dirty markers after the snapshot is durable. A crash before marker removal intentionally causes a safe index rebuild on restart.
+
+Administrative SQL exposes `CHECKPOINT`, `VACUUM`, `BACKUP START`, `BACKUP STATUS`, `BACKUP FINISH`, `SHOW STORAGE STATUS`, `SHOW REPLICATION STATUS`, and `SHOW COMPATIBILITY`.
+
+`BACKUP START ['path']` currently performs a synchronous manifest-backed data-directory snapshot while holding the coordinator maintenance lock. The backup includes catalog, WAL, table pages, index snapshots, and a manifest. This gives operators a consistent online backup primitive, but it is not yet an incremental or streaming backup system.
 
 ## Crate Status
 
@@ -114,9 +124,9 @@ Core crates actively used by the runnable path:
 - `db-common`
 - `db-types`
 
-Scaffolding or utility crates not currently wired into `db-node serve`:
+Partially wired distributed primitives:
 
-- `db-replication`: quorum and replicated log primitives.
+- `db-replication`: quorum and replicated log metadata used by coordinator routing/status; full automated consensus and failover are still experimental.
 - `db-sharding`: shard assignment primitives used by coordinator routing, but not yet a complete standalone distributed data-management layer.
 
 ## Security and Exposure Limits

@@ -7,8 +7,9 @@ use db_sql_parser::{FilterExpr, parse_sql};
 use db_types::Value;
 use db_wal::{DistributedTxnRole, DistributedTxnState, OperationLog};
 
+use super::primary_filter_value;
+use crate::DatabaseCoordinator;
 use crate::route::DEFAULT_SHARD_COUNT;
-use crate::{DatabaseCoordinator, primary_filter_value};
 
 #[test]
 fn recovers_from_catalog_and_page_files_without_wal_replay() {
@@ -47,6 +48,155 @@ fn rebuilds_cataloged_indexes_after_restart() {
         recovered.execute_sql("SELECT id FROM users WHERE age = 20;").expect("indexed select");
     assert_eq!(rows.rows.len(), 1);
     assert_eq!(recovered.rebuild_all_indexes().expect("stats").indexes_rebuilt, 1);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn loads_persisted_index_snapshot_after_restart() {
+    let dir = std::env::temp_dir().join(format!("db-index-snapshot-{:x?}", next_identifier()));
+    let _ = fs::remove_dir_all(&dir);
+
+    let coordinator = DatabaseCoordinator::with_storage(&dir).expect("open coordinator");
+    coordinator
+        .execute_sql("CREATE TABLE users (id INT NOT NULL, age INT NOT NULL);")
+        .expect("create table");
+    coordinator.execute_sql("INSERT INTO users VALUES (1, 10), (2, 20);").expect("insert");
+    coordinator.execute_sql("CREATE INDEX idx_users_age ON users (age);").expect("index");
+    assert!(dir.join("indexes").exists());
+    coordinator.execute_sql("CHECKPOINT;").expect("checkpoint indexes");
+
+    let recovered = DatabaseCoordinator::with_storage(&dir).expect("restart");
+    let stats = recovered.index_recovery_stats().expect("index recovery stats");
+    assert!(stats.snapshots_loaded >= 1);
+    assert_eq!(stats.fallback_rebuilds, 0);
+    let rows =
+        recovered.execute_sql("SELECT id FROM users WHERE age = 20;").expect("indexed select");
+    assert_eq!(rows.rows.len(), 1);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn corrupt_index_snapshot_falls_back_to_rebuild() {
+    let dir = std::env::temp_dir().join(format!("db-index-corrupt-{:x?}", next_identifier()));
+    let _ = fs::remove_dir_all(&dir);
+
+    let coordinator = DatabaseCoordinator::with_storage(&dir).expect("open coordinator");
+    coordinator
+        .execute_sql("CREATE TABLE users (id INT NOT NULL, age INT NOT NULL);")
+        .expect("create table");
+    coordinator.execute_sql("INSERT INTO users VALUES (1, 10), (2, 20);").expect("insert");
+    coordinator.execute_sql("CREATE INDEX idx_users_age ON users (age);").expect("index");
+    coordinator.execute_sql("CHECKPOINT;").expect("checkpoint indexes");
+
+    let index_file = fs::read_dir(dir.join("indexes"))
+        .expect("read index dir")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("idx"))
+        .expect("index snapshot");
+    let mut bytes = fs::read(&index_file).expect("read index snapshot");
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xff;
+    fs::write(&index_file, bytes).expect("write corrupt index snapshot");
+
+    let recovered = DatabaseCoordinator::with_storage(&dir).expect("restart with corrupt index");
+    let stats = recovered.index_recovery_stats().expect("index recovery stats");
+    assert!(stats.errors >= 1);
+    assert!(stats.fallback_rebuilds >= 1);
+    let rows =
+        recovered.execute_sql("SELECT id FROM users WHERE age = 20;").expect("indexed select");
+    assert_eq!(rows.rows.len(), 1);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dirty_index_marker_defers_snapshot_until_checkpoint() {
+    let dir = std::env::temp_dir().join(format!("db-index-dirty-{:x?}", next_identifier()));
+    let _ = fs::remove_dir_all(&dir);
+
+    let coordinator = DatabaseCoordinator::with_storage(&dir).expect("open coordinator");
+    coordinator
+        .execute_sql("CREATE TABLE users (id INT NOT NULL, age INT NOT NULL);")
+        .expect("create table");
+    coordinator.execute_sql("CREATE INDEX idx_users_age ON users (age);").expect("index");
+    let dirty_file = dir.join("indexes").join("users__idx_users_age.dirty");
+    let index_file = dir.join("indexes").join("users__idx_users_age.idx");
+    assert!(dirty_file.exists());
+    assert!(!index_file.exists());
+
+    coordinator.execute_sql("INSERT INTO users VALUES (1, 10);").expect("insert");
+    assert!(dirty_file.exists());
+    assert!(!index_file.exists());
+
+    coordinator.execute_sql("CHECKPOINT;").expect("checkpoint");
+    assert!(!dirty_file.exists());
+    assert!(index_file.exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dirty_index_marker_forces_rebuild_on_restart() {
+    let dir = std::env::temp_dir().join(format!("db-index-dirty-rebuild-{:x?}", next_identifier()));
+    let _ = fs::remove_dir_all(&dir);
+
+    let coordinator = DatabaseCoordinator::with_storage(&dir).expect("open coordinator");
+    coordinator
+        .execute_sql("CREATE TABLE users (id INT NOT NULL, age INT NOT NULL);")
+        .expect("create table");
+    coordinator.execute_sql("CREATE INDEX idx_users_age ON users (age);").expect("index");
+    coordinator.execute_sql("CHECKPOINT;").expect("checkpoint clean snapshot");
+    coordinator.execute_sql("INSERT INTO users VALUES (1, 10);").expect("insert after snapshot");
+
+    let recovered = DatabaseCoordinator::with_storage(&dir).expect("restart with dirty marker");
+    let stats = recovered.index_recovery_stats().expect("index recovery stats");
+    assert!(stats.dirty_marker_rebuilds >= 1);
+    assert!(stats.fallback_rebuilds >= 1);
+    let rows =
+        recovered.execute_sql("SELECT id FROM users WHERE age = 10;").expect("indexed select");
+    assert_eq!(rows.rows.len(), 1);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn deterministic_sql_recovery_simulation_matches_reference_count() {
+    let dir = std::env::temp_dir().join(format!("db-sim-recovery-{:x?}", next_identifier()));
+    let _ = fs::remove_dir_all(&dir);
+
+    let mut coordinator = DatabaseCoordinator::with_storage(&dir).expect("open coordinator");
+    coordinator
+        .execute_sql("CREATE TABLE items (id INT NOT NULL, value INT NOT NULL);")
+        .expect("create table");
+    coordinator.execute_sql("CREATE INDEX idx_items_value ON items (value);").expect("index");
+
+    let mut seed = 0x5eed_u64;
+    let mut live = std::collections::BTreeMap::<i32, usize>::new();
+    for step in 0..96 {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let id = (seed % 32) as i32;
+        if seed & 1 == 0 {
+            let _ =
+                coordinator.execute_sql(&format!("INSERT INTO items VALUES ({id}, {});", id * 2));
+            *live.entry(id).or_default() += 1;
+        } else {
+            coordinator
+                .execute_sql(&format!("DELETE FROM items WHERE id = {id};"))
+                .expect("delete");
+            live.remove(&id);
+        }
+        if step % 17 == 0 {
+            coordinator = DatabaseCoordinator::with_storage(&dir).expect("restart coordinator");
+        }
+    }
+
+    let recovered = DatabaseCoordinator::with_storage(&dir).expect("final restart");
+    let rows = recovered.execute_sql("SELECT * FROM items;").expect("select rows");
+    let expected_rows = live.values().sum::<usize>();
+    assert_eq!(rows.rows.len(), expected_rows);
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -308,4 +458,46 @@ fn executes_multi_statement_batch() {
     assert_eq!(results[0].affected_rows, 0);
     assert_eq!(results[1].affected_rows, 2);
     assert_eq!(results[2].rows.len(), 2);
+}
+
+#[test]
+fn admin_status_and_compatibility_commands_return_rows() {
+    let coordinator = DatabaseCoordinator::new();
+    let storage = coordinator.execute_sql("SHOW STORAGE STATUS;").expect("show storage status");
+    assert_eq!(storage.rows.len(), 1);
+
+    let compatibility = coordinator.execute_sql("SHOW COMPATIBILITY;").expect("show compatibility");
+    assert!(compatibility.rows.len() >= 4);
+
+    let replication =
+        coordinator.execute_sql("SHOW REPLICATION STATUS;").expect("show replication status");
+    assert!(replication.columns.iter().any(|column| column.name == "mode"));
+}
+
+#[test]
+fn online_backup_creates_manifested_directory_snapshot() {
+    let dir = std::env::temp_dir().join(format!("db-backup-source-{:x?}", next_identifier()));
+    let backup_dir =
+        std::env::temp_dir().join(format!("db-backup-target-{:x?}", next_identifier()));
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&backup_dir);
+
+    let coordinator = DatabaseCoordinator::with_storage(&dir).expect("open coordinator");
+    coordinator
+        .execute_sql("CREATE TABLE users (id INT NOT NULL, name TEXT NOT NULL);")
+        .expect("create table");
+    coordinator.execute_sql("INSERT INTO users VALUES (1, 'alice');").expect("insert");
+    coordinator.execute_sql("CREATE INDEX idx_users_name ON users (name);").expect("index");
+
+    let sql = format!("BACKUP START '{}';", backup_dir.display());
+    let result = coordinator.execute_sql(&sql).expect("backup start");
+    assert_eq!(result.rows.len(), 1);
+    assert!(backup_dir.join("backup.manifest").exists());
+    assert!(backup_dir.join("catalog.meta").exists());
+    assert!(backup_dir.join("operations.log").exists());
+    assert!(backup_dir.join("tables").join("users.pages").exists());
+    assert!(backup_dir.join("indexes").exists());
+
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&backup_dir);
 }

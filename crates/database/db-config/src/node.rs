@@ -15,6 +15,7 @@ pub struct NodeConfig {
     pub data_dir: String,
     pub tls: TlsConfig,
     pub maintenance: MaintenanceConfig,
+    pub storage: StorageConfig,
     pub metrics_addr: Option<String>,
 }
 
@@ -24,8 +25,31 @@ pub struct MaintenanceConfig {
     pub checkpoint_interval_secs: u64,
     pub checkpoint_wal_bytes: u64,
     pub checkpoint_max_wal_bytes: u64,
+    pub maintenance_work_budget_rows: usize,
+    pub wal_oversize_policy: WalOversizePolicy,
     pub vacuum_interval_secs: u64,
     pub vacuum_min_dead_rows: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageConfig {
+    pub index_durability: IndexDurabilityMode,
+    pub index_dir: Option<String>,
+    pub index_checkpoint_interval_secs: u64,
+    pub index_max_replay_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexDurabilityMode {
+    Snapshot,
+    Memory,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WalOversizePolicy {
+    Skip,
+    Warn,
+    Force,
 }
 
 impl NodeConfig {
@@ -49,8 +73,20 @@ impl NodeConfig {
                 mode: TlsMode::from_env_values(get("DB_TLS_MODE"), get("DB_TLS_ENABLED")),
                 cert_path: get("DB_TLS_CERT_PATH"),
                 key_path: get("DB_TLS_KEY_PATH"),
+                ca_cert_path: get("DB_TLS_CA_CERT_PATH"),
+                client_auth: crate::TlsClientAuthMode::from_env_value(get("DB_TLS_CLIENT_AUTH")),
+                cert_reload_interval_secs: parse_u64(get("DB_TLS_CERT_RELOAD_INTERVAL_SECS"), 300),
             },
             metrics_addr: get("DB_METRICS_ADDR"),
+            storage: StorageConfig {
+                index_durability: parse_index_durability(get("DB_INDEX_DURABILITY")),
+                index_dir: get("DB_INDEX_DIR"),
+                index_checkpoint_interval_secs: parse_u64(
+                    get("DB_INDEX_CHECKPOINT_INTERVAL_SECS"),
+                    60,
+                ),
+                index_max_replay_bytes: parse_u64(get("DB_INDEX_MAX_REPLAY_BYTES"), 268_435_456),
+            },
             maintenance: MaintenanceConfig {
                 enabled: parse_bool(get("DB_MAINTENANCE_ENABLED")).unwrap_or(true),
                 checkpoint_interval_secs: parse_u64(get("DB_CHECKPOINT_INTERVAL_SECS"), 60),
@@ -59,6 +95,11 @@ impl NodeConfig {
                     get("DB_CHECKPOINT_MAX_WAL_BYTES"),
                     268_435_456,
                 ),
+                maintenance_work_budget_rows: parse_usize(
+                    get("DB_MAINTENANCE_WORK_BUDGET_ROWS"),
+                    10_000,
+                ),
+                wal_oversize_policy: parse_wal_oversize_policy(get("DB_WAL_OVERSIZE_POLICY")),
                 vacuum_interval_secs: parse_u64(get("DB_VACUUM_INTERVAL_SECS"), 60),
                 vacuum_min_dead_rows: parse_usize(get("DB_VACUUM_MIN_DEAD_ROWS"), 1000),
             },
@@ -76,11 +117,18 @@ impl NodeConfig {
             ));
         }
         if self.tls.mode == TlsMode::Disabled
-            && (self.tls.cert_path.is_some() || self.tls.key_path.is_some())
+            && (self.tls.cert_path.is_some()
+                || self.tls.key_path.is_some()
+                || self.tls.ca_cert_path.is_some())
         {
             return Err(DbError::invalid_input(
                 "TLS certificate paths require DB_TLS_MODE=require",
             ));
+        }
+        if self.tls.client_auth != crate::TlsClientAuthMode::Disabled
+            && self.tls.ca_cert_path.is_none()
+        {
+            return Err(DbError::invalid_input("TLS client auth requires DB_TLS_CA_CERT_PATH"));
         }
         if public_bind && self.tls.mode != TlsMode::Require {
             return Err(DbError::invalid_input("public bind requires TLS"));
@@ -135,7 +183,10 @@ impl std::fmt::Debug for NodeConfig {
             .field("tls_mode", &self.tls.mode)
             .field("tls_cert_path", &self.tls.cert_path)
             .field("tls_key_path", &self.tls.key_path.as_ref().map(|_| "<redacted>"))
+            .field("tls_ca_cert_path", &self.tls.ca_cert_path)
+            .field("tls_client_auth", &self.tls.client_auth)
             .field("maintenance", &self.maintenance)
+            .field("storage", &self.storage)
             .field("metrics_addr", &self.metrics_addr)
             .finish()
     }
@@ -155,6 +206,21 @@ fn parse_u64(value: Option<String>, default: u64) -> u64 {
 
 fn parse_usize(value: Option<String>, default: usize) -> usize {
     value.and_then(|value| value.parse().ok()).unwrap_or(default)
+}
+
+fn parse_wal_oversize_policy(value: Option<String>) -> WalOversizePolicy {
+    match value.as_deref().map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("force") => WalOversizePolicy::Force,
+        Some("warn") => WalOversizePolicy::Warn,
+        _ => WalOversizePolicy::Skip,
+    }
+}
+
+fn parse_index_durability(value: Option<String>) -> IndexDurabilityMode {
+    match value.as_deref().map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("memory") | Some("off") | Some("disabled") => IndexDurabilityMode::Memory,
+        _ => IndexDurabilityMode::Snapshot,
+    }
 }
 
 fn parse_cluster_nodes(raw: &str) -> Result<HashMap<u64, String>> {

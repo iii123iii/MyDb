@@ -17,7 +17,17 @@ fn statement_table(statement: &Statement) -> Option<&str> {
         Statement::Begin | Statement::Commit | Statement::Rollback => None,
         Statement::Explain { statement, .. } => statement_table(statement),
         Statement::Analyze { table } => table.as_deref(),
-        Statement::ShowTables | Statement::ShowSchema { .. } | Statement::ShowIndexes { .. } => {
+        Statement::ShowTables
+        | Statement::ShowSchema { .. }
+        | Statement::ShowIndexes { .. }
+        | Statement::Checkpoint
+        | Statement::Vacuum
+        | Statement::BackupStart { .. }
+        | Statement::BackupStatus
+        | Statement::BackupFinish
+        | Statement::ShowStorageStatus
+        | Statement::ShowReplicationStatus
+        | Statement::ShowCompatibility => {
             None
         }
         Statement::AdvancedQuery(_)
@@ -55,7 +65,15 @@ fn routing_key(table: &str, statement: &Statement) -> String {
         | Statement::Analyze { .. }
         | Statement::ShowTables
         | Statement::ShowSchema { .. }
-        | Statement::ShowIndexes { .. } => None,
+        | Statement::ShowIndexes { .. }
+        | Statement::Checkpoint
+        | Statement::Vacuum
+        | Statement::BackupStart { .. }
+        | Statement::BackupStatus
+        | Statement::BackupFinish
+        | Statement::ShowStorageStatus
+        | Statement::ShowReplicationStatus
+        | Statement::ShowCompatibility => None,
     }
     .unwrap_or_else(|| table.to_string());
     format!("{table}:{suffix}")

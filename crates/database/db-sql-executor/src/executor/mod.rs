@@ -1,11 +1,12 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use db_catalog::{
     Catalog, IndexDefinition, IndexKind, IndexPrefixStats, IndexStats, TableDefinition, TableStats,
 };
 use db_common::{DbError, Result};
-use db_index::{BTreeIndex, IndexKey, IndexRangeBound};
+use db_index::{BTreeIndex, INDEX_SNAPSHOT_FORMAT_VERSION, IndexKey, IndexRangeBound};
 use db_planner::{
     PhysicalPlan, PlannedSource, PlannedTable, QueryPlanner, RangeBound, TableAccess,
     source_estimate,
@@ -31,7 +32,10 @@ pub struct SqlExecutor {
     catalog: Catalog,
     rowstore: RowStore,
     indexes: Arc<RwLock<HashMap<String, BTreeIndex>>>,
+    dirty_indexes: Arc<RwLock<HashSet<String>>>,
     transactions: Arc<TransactionManager>,
+    index_dir: Option<Arc<PathBuf>>,
+    index_recovery: Arc<RwLock<IndexRecoveryStats>>,
 }
 
 struct SelectPlan {

@@ -223,11 +223,14 @@ cargo run -p db-node -- shell --addr 127.0.0.1:4400
 - The startup log prints server name, bind address, and TLS status.
 - If `DB_METRICS_ADDR` is set, the process also exposes localhost-only `GET /health` and `GET /metrics` endpoints.
 - The shell can run interactively or with `--execute` for one-shot commands and multi-statement scripts.
-- Back up the full `DB_DATA_DIR`.
+- Back up the full `DB_DATA_DIR`, including `catalog.meta`, `operations.log`, `tables/`, and `indexes/`.
+- Index durability defaults to checksummed snapshots in `DB_DATA_DIR/indexes`. Normal writes use dirty markers; full snapshots are written on checkpoint, backup, maintenance, and recovery paths. Set `DB_INDEX_DURABILITY=memory` only for development cases where startup index rebuilds are acceptable.
+- `SHOW STORAGE STATUS` exposes index recovery mode, loaded/persisted snapshots, dirty-marker rebuilds, pending dirty indexes, fallback rebuilds, and recovery errors after startup.
+- `SHOW REPLICATION STATUS` exposes role, term, leader id, quorum health, commit index, applied index, and log entries, but automated failover remains experimental.
 
 ## Not Yet Suitable For
 
 - Internet-facing deployment
 - Production cross-host client access
 - Production-grade TLS/certificate operations
-- Production multi-node clustering through the main server binary
+- Production multi-node HA/failover through the main server binary

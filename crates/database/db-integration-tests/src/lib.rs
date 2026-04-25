@@ -6,7 +6,7 @@ mod tests {
     use db_auth::Authenticator;
     use db_client_rust::{Client, ClientTlsConfig};
     use db_common::{DbError, next_identifier};
-    use db_config::{TlsConfig, TlsMode};
+    use db_config::{TlsClientAuthMode, TlsConfig, TlsMode};
     use db_coordinator::DatabaseCoordinator;
     use db_network::{DatabaseServer, ServerConfig};
     use db_sharding::ShardMap;
@@ -164,6 +164,9 @@ mod tests {
                     mode: TlsMode::Require,
                     cert_path: Some(cert_path.display().to_string()),
                     key_path: Some(key_path.display().to_string()),
+                    ca_cert_path: None,
+                    client_auth: TlsClientAuthMode::Disabled,
+                    cert_reload_interval_secs: 300,
                 },
             },
             Authenticator::new("admin", "admin"),
@@ -600,7 +603,14 @@ mod tests {
     }
 
     fn disabled_tls_config() -> TlsConfig {
-        TlsConfig { mode: TlsMode::Disabled, cert_path: None, key_path: None }
+        TlsConfig {
+            mode: TlsMode::Disabled,
+            cert_path: None,
+            key_path: None,
+            ca_cert_path: None,
+            client_auth: TlsClientAuthMode::Disabled,
+            cert_reload_interval_secs: 300,
+        }
     }
 
     fn temp_test_dir(prefix: &str) -> std::path::PathBuf {

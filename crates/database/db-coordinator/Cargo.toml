@@ -10,6 +10,8 @@ db-buffer = { path = "../db-buffer" }
 db-catalog = { path = "../db-catalog" }
 db-client-core = { path = "../../../sdks/rust/db-client-core" }
 db-common = { path = "../../shared/db-common" }
+db-observability = { path = "../db-observability" }
+db-protocol = { path = "../../shared/db-protocol" }
 db-replication = { path = "../db-replication" }
 db-recovery = { path = "../db-recovery" }
 db-rowstore = { path = "../db-rowstore" }

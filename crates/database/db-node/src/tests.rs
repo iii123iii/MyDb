@@ -105,6 +105,9 @@ fn shell_recognizes_supported_sql_statement_starters() {
     assert!(starts_supported_sql_statement("update users set id = 2"));
     assert!(starts_supported_sql_statement("DELETE FROM users"));
     assert!(starts_supported_sql_statement("DROP TABLE users"));
+    assert!(starts_supported_sql_statement("CHECKPOINT"));
+    assert!(starts_supported_sql_statement("VACUUM"));
+    assert!(starts_supported_sql_statement("BACKUP STATUS"));
     assert!(!starts_supported_sql_statement("SELCT * FROM users"));
     assert!(!starts_supported_sql_statement("\\unknown"));
 }

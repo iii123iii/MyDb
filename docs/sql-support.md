@@ -19,6 +19,7 @@ This document lists SQL forms that the engine accepts and executes. SQL that is 
 | Alter table | `ADD COLUMN`, `DROP COLUMN`, and `RENAME COLUMN` | `DROP COLUMN` rejects primary-key columns and columns referenced by indexes. Indexes are rebuilt after supported table rewrites. |
 | Introspection | `SHOW TABLES`, `SHOW SCHEMA table`, and `SHOW INDEXES [table]` | Available through SQL and surfaced by shell shortcuts such as `\tables`, `\schema`, and `\indexes`. |
 | Planning and stats | `EXPLAIN QUERY PLAN ...` and `ANALYZE [table]` | `EXPLAIN QUERY PLAN` returns planner details for supported statements. `ANALYZE` refreshes engine statistics used by planning. |
+| Administration | `CHECKPOINT`, `VACUUM`, `BACKUP START ['path']`, `BACKUP STATUS`, `BACKUP FINISH`, `SHOW STORAGE STATUS`, `SHOW REPLICATION STATUS`, `SHOW COMPATIBILITY` | Operational statements execute through the coordinator and return result sets. |
 | Prepared statements | `$1`, `$2`, ... placeholders in literal positions | Supported through client prepare/execute-prepared APIs. Values are bound as typed parameters before planning. |
 | Batch scripts | Multiple supported statements separated by semicolons | Available through `ExecuteSqlBatch`, Rust `execute_sql_batch`, Python `execute_sql_batch`, Node `executeSqlBatch`, and the shell. |
 
@@ -28,7 +29,9 @@ Unsupported SQL is rejected with a clear error instead of being accepted as pars
 
 ## Index Semantics
 
-- Index definitions are persisted, while B-tree contents are rebuilt from table rows on startup.
+- Index definitions are persisted, and B-tree contents are persisted as checksummed snapshots when index durability is in snapshot mode.
+- Normal writes use dirty markers instead of rewriting full snapshots. Explicit/background checkpoints, backup, vacuum rebuilds, and startup fallback recovery write full snapshots only for dirty indexes.
+- Startup loads clean index snapshots when possible and falls back to rebuilding missing, dirty-marked, corrupt, or incompatible snapshots from visible table rows.
 - Inserts, updates, and deletes maintain affected index entries incrementally during normal execution.
 - Vacuum prunes affected index entries incrementally during normal compaction; full index rebuild remains available only as recovery/admin behavior.
 - Composite keys are stored in declared order. Planner access paths currently use the first key for equality/range scans.
@@ -51,3 +54,5 @@ The interactive shell also exposes convenience commands on top of the SQL surfac
 ## Compatibility
 
 The database is not released and on-disk/client wire compatibility is not guaranteed across development builds. Existing single-statement SQL continues to work through `ExecuteSql` and client `execute_sql` calls for the current protocol version.
+
+`SHOW COMPATIBILITY` reports the current development format versions for storage, WAL, index snapshots, backup manifests, and wire protocol.

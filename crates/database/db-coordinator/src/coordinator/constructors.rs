@@ -48,16 +48,41 @@ impl DatabaseCoordinator {
         auth_username: String,
         auth_password: String,
     ) -> Result<Self> {
+        Self::with_storage_and_topology_and_index_dir(
+            data_dir,
+            local_node_id,
+            cluster_nodes,
+            auth_username,
+            auth_password,
+            None,
+            true,
+        )
+    }
+
+    pub fn with_storage_and_topology_and_index_dir(
+        data_dir: impl AsRef<Path>,
+        local_node_id: u64,
+        cluster_nodes: HashMap<u64, String>,
+        auth_username: String,
+        auth_password: String,
+        index_dir_override: Option<PathBuf>,
+        index_snapshots_enabled: bool,
+    ) -> Result<Self> {
         let data_dir = data_dir.as_ref();
         let operation_log = OperationLog::open(data_dir.join("operations.log"))?;
         let catalog = Catalog::new_on_disk(data_dir.join("catalog.meta"))?;
         let page_dir = data_dir.join("tables");
+        let index_dir = index_dir_override.unwrap_or_else(|| data_dir.join("indexes"));
         let distributed_txn_path = data_dir.join("distributed_txns.bin");
         let replica_log_path = data_dir.join("replication.log");
         let rowstore = RowStore::new_on_disk(&page_dir)?;
         let shard_map = shard_map_for_cluster(local_node_id, &cluster_nodes);
         let coordinator = Self {
-            executor: SqlExecutor::new(catalog.clone(), rowstore.clone()),
+            executor: if index_snapshots_enabled {
+                SqlExecutor::with_persistent_indexes(catalog.clone(), rowstore.clone(), index_dir)
+            } else {
+                SqlExecutor::new(catalog.clone(), rowstore.clone())
+            },
             catalog,
             operation_log: Some(operation_log.clone()),
             rowstore,
@@ -77,7 +102,7 @@ impl DatabaseCoordinator {
         coordinator.restore_replica_groups()?;
         coordinator.recover_distributed_transactions()?;
         coordinator.reconcile_catalog_from_cluster()?;
-        coordinator.rebuild_all_indexes()?;
+        coordinator.load_or_rebuild_all_indexes()?;
         Ok(coordinator)
     }
 
@@ -122,7 +147,7 @@ impl DatabaseCoordinator {
         coordinator.recover()?;
         coordinator.recover_distributed_transactions()?;
         coordinator.reconcile_catalog_from_cluster()?;
-        coordinator.rebuild_all_indexes()?;
+        coordinator.load_or_rebuild_all_indexes()?;
         Ok(coordinator)
     }
 }

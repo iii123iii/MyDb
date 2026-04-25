@@ -90,6 +90,17 @@ fn parse_returning_projection(returning_sql: &str) -> std::result::Result<Vec<Se
 
 fn parse_introspection_statement(sql: &str) -> Result<Option<Statement>> {
     let trimmed = sql.trim().trim_end_matches(';').trim();
+    let upper_trimmed = trimmed.to_ascii_uppercase();
+    if upper_trimmed == "BACKUP START" {
+        return Ok(Some(Statement::BackupStart { path: None }));
+    }
+    if upper_trimmed.starts_with("BACKUP START ") {
+        let path = trimmed["BACKUP START ".len()..].trim();
+        if path.is_empty() {
+            return Ok(Some(Statement::BackupStart { path: None }));
+        }
+        return Ok(Some(Statement::BackupStart { path: Some(unquote_sql_literal(path)) }));
+    }
     let parts = trimmed.split_whitespace().collect::<Vec<_>>();
     let upper = parts.iter().map(|part| part.to_ascii_uppercase()).collect::<Vec<_>>();
     Ok(match upper.as_slice() {
@@ -103,12 +114,40 @@ fn parse_introspection_statement(sql: &str) -> Result<Option<Statement>> {
         [show, indexes, table] if show == "SHOW" && indexes == "INDEXES" => {
             Some(Statement::ShowIndexes { table: Some(parts[2].to_string()) })
         }
+        [checkpoint] if checkpoint == "CHECKPOINT" => Some(Statement::Checkpoint),
+        [vacuum] if vacuum == "VACUUM" => Some(Statement::Vacuum),
+        [backup, status] if backup == "BACKUP" && status == "STATUS" => {
+            Some(Statement::BackupStatus)
+        }
+        [backup, finish] if backup == "BACKUP" && finish == "FINISH" => {
+            Some(Statement::BackupFinish)
+        }
+        [show, storage, status] if show == "SHOW" && storage == "STORAGE" && status == "STATUS" => {
+            Some(Statement::ShowStorageStatus)
+        }
+        [show, replication, status]
+            if show == "SHOW" && replication == "REPLICATION" && status == "STATUS" =>
+        {
+            Some(Statement::ShowReplicationStatus)
+        }
+        [show, compatibility] if show == "SHOW" && compatibility == "COMPATIBILITY" => {
+            Some(Statement::ShowCompatibility)
+        }
         [analyze] if analyze == "ANALYZE" => Some(Statement::Analyze { table: None }),
         [analyze, table] if analyze == "ANALYZE" => {
             Some(Statement::Analyze { table: Some(parts[1].to_string()) })
         }
         _ => None,
     })
+}
+
+fn unquote_sql_literal(value: &str) -> String {
+    value
+        .strip_prefix('\'')
+        .and_then(|value| value.strip_suffix('\''))
+        .or_else(|| value.strip_prefix('"').and_then(|value| value.strip_suffix('"')))
+        .unwrap_or(value)
+        .to_string()
 }
 
 pub fn parse_execution_batch(sql: &str) -> Result<ExecutionBatch> {

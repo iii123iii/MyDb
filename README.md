@@ -10,6 +10,7 @@ The implementation currently supports:
 - Primary-key indexes plus secondary `CREATE INDEX` support for single-column, composite, and `lower(text)` expression keys.
 - Prepared statements over the TCP protocol with typed parameter binding.
 - Persistent catalog, page-backed table storage, and a write-ahead operation log.
+- Persistent index snapshots with checksum validation and fallback rebuild.
 - WAL checkpointing and MVCC vacuum maintenance for persistent storage.
 - A built-in shell for interactive or one-shot SQL execution.
 - TLS client/server transport.
@@ -97,6 +98,10 @@ Defaults:
 - `DB_CHECKPOINT_INTERVAL_SECS=60`
 - `DB_CHECKPOINT_WAL_BYTES=16777216`
 - `DB_CHECKPOINT_MAX_WAL_BYTES=268435456`
+- `DB_INDEX_DURABILITY=snapshot`
+- `DB_INDEX_DIR=` optional override; defaults to `DB_DATA_DIR/indexes`
+- `DB_INDEX_CHECKPOINT_INTERVAL_SECS=60`
+- `DB_INDEX_MAX_REPLAY_BYTES=268435456`
 - `DB_VACUUM_INTERVAL_SECS=60`
 - `DB_VACUUM_MIN_DEAD_ROWS=1000`
 
@@ -199,7 +204,7 @@ Current parser/executor limits:
 - Joins are intentionally limited to simple inner joins.
 - `GROUP BY` supports column expressions, aggregate projections, and `HAVING`; projected non-aggregate columns must appear in the `GROUP BY` list. `SELECT *` with `GROUP BY` works when every projected column is grouped.
 - Non-recursive CTEs, scalar subqueries, `IN` subqueries, and set operations are supported without recursive CTE optimization or broad subquery planning.
-- Indexes are in-memory B-tree structures with persisted metadata. Single-column, composite, unique, and `lower(text)` expression keys are rebuilt on startup and maintained incrementally during normal inserts/updates/deletes.
+- Indexes are in-memory B-tree structures with persisted metadata and checkpoint-driven durable snapshots under `DB_DATA_DIR/indexes` by default. Normal writes create small dirty markers instead of rewriting full snapshots; `CHECKPOINT`, maintenance, backup, and recovery paths write full snapshots only for dirty indexes.
 - `NULL` sorts first inside indexes, but equality predicates such as `WHERE col = NULL` return no rows.
 - Low-cardinality indexes can hold large row-id vectors in memory; this implementation favors correctness over compact posting-list storage.
 - `ALTER TABLE DROP COLUMN` rejects primary-key columns and columns referenced by indexes.
@@ -242,6 +247,9 @@ Each server process has one local node id and an optional list of remote nodes:
   using `id=host:port` entries.
 - Give each node its own `DB_DATA_DIR`; do not share one data directory between
   processes.
+- Replication status exposes role, term, commit index, applied index, quorum
+  health, and log length, but automated failover/consensus is still
+  experimental rather than production-grade HA.
 - For nodes on different hosts, enable TLS because public or cross-host binds
   require `DB_TLS_MODE=require`.
 
@@ -280,6 +288,12 @@ The workspace includes unit tests and end-to-end integration tests. A typical fo
 
 ```bash
 cargo test -p db-node -p db-config -p db-integration-tests
+```
+
+For storage/recovery work, include the index and coordinator suites:
+
+```bash
+cargo test -p db-index -p db-coordinator
 ```
 
 SDK-specific validation:

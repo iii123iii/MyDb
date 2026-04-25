@@ -3,6 +3,18 @@ impl DatabaseCoordinator {
         self.executor.rebuild_all_indexes()
     }
 
+    pub fn load_or_rebuild_all_indexes(&self) -> Result<db_sql_executor::IndexRecoveryStats> {
+        self.executor.load_or_rebuild_all_indexes()
+    }
+
+    pub fn index_recovery_stats(&self) -> Result<db_sql_executor::IndexRecoveryStats> {
+        self.executor.index_recovery_stats()
+    }
+
+    pub fn checkpoint_dirty_indexes(&self) -> Result<db_sql_executor::IndexRecoveryStats> {
+        self.executor.checkpoint_dirty_indexes()
+    }
+
     pub fn run_checkpoint_once(
         &self,
         min_wal_bytes: u64,
@@ -20,6 +32,7 @@ impl DatabaseCoordinator {
             .map_err(|_| DbError::invalid_state("maintenance lock poisoned"))?;
         let wal_bytes = operation_log.len_bytes()?;
         if wal_bytes < min_wal_bytes {
+            let _ = self.checkpoint_dirty_indexes()?;
             return Ok(CheckpointStats {
                 checkpoint_lsn: operation_log.current_lsn()?,
                 before_bytes: wal_bytes,
@@ -28,6 +41,7 @@ impl DatabaseCoordinator {
             });
         }
         if wal_bytes > max_wal_bytes {
+            let _ = self.checkpoint_dirty_indexes()?;
             return Ok(CheckpointStats {
                 checkpoint_lsn: operation_log.current_lsn()?,
                 before_bytes: wal_bytes,
@@ -35,7 +49,9 @@ impl DatabaseCoordinator {
                 retained_distributed_states: 0,
             });
         }
-        operation_log.checkpoint()
+        let stats = operation_log.checkpoint()?;
+        let _ = self.checkpoint_dirty_indexes()?;
+        Ok(stats)
     }
 
     pub fn run_vacuum_once(&self, min_dead_rows: usize) -> Result<MaintenanceStats> {
@@ -56,6 +72,7 @@ impl DatabaseCoordinator {
             stats.vacuum.removed_versions += vacuum.removed_versions;
             stats.vacuum.cleared_rolled_back_deletes += vacuum.cleared_rolled_back_deletes;
             let rebuild = self.executor.rebuild_indexes_for_table(&table)?;
+            let _ = self.executor.checkpoint_dirty_indexes()?;
             stats.indexes_rebuilt += rebuild.indexes_rebuilt;
             stats.rows_indexed += rebuild.rows_indexed;
         }
@@ -73,6 +90,14 @@ impl DatabaseCoordinator {
         let mut stats = self.run_vacuum_once(min_dead_rows)?;
         stats.checkpoint = checkpoint;
         Ok(stats)
+    }
+
+    pub fn wal_bytes(&self) -> Result<u64> {
+        self.operation_log
+            .as_ref()
+            .map(OperationLog::len_bytes)
+            .transpose()
+            .map(|value| value.unwrap_or(0))
     }
 
     fn recover(&self) -> Result<()> {

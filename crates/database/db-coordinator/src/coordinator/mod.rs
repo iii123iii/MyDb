@@ -19,7 +19,7 @@ use db_sql_parser::{
     AggregateFunction, ComparisonOp, FilterExpr, Projection, SelectExpr, SelectSource, Statement,
     parse_sql,
 };
-use db_types::{ResultSet, Value};
+use db_types::{ColumnSchema, ColumnType, ResultSet, Row, Value};
 use db_wal::{CheckpointStats, DistributedTxnRole, DistributedTxnState, LogEntryId, OperationLog};
 
 use crate::route::{DEFAULT_REPLICA_COUNT, DEFAULT_SHARD_COUNT};
@@ -32,6 +32,11 @@ pub struct MaintenanceStats {
     pub indexes_rebuilt: usize,
     pub rows_indexed: usize,
 }
+
+pub const STORAGE_FORMAT_VERSION: u16 = 1;
+pub const WAL_FORMAT_VERSION: u16 = 1;
+pub const INDEX_FORMAT_VERSION: u16 = 1;
+pub const BACKUP_FORMAT_VERSION: u16 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DistributedTxnRecord {
@@ -67,6 +72,7 @@ pub struct DatabaseCoordinator {
 include!("constructors.rs");
 include!("public_execution.rs");
 include!("maintenance.rs");
+include!("admin.rs");
 include!("execution.rs");
 include!("cluster.rs");
 include!("distributed_txn_methods.rs");
@@ -77,3 +83,7 @@ include!("replication_log.rs");
 include!("render.rs");
 include!("merge.rs");
 include!("codec.rs");
+
+#[cfg(test)]
+#[path = "../tests.rs"]
+mod tests;
